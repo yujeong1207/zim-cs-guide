@@ -524,17 +524,13 @@
 
 <!-- ===== 🌏 삼국간 탭 ===== -->
 <div class="tab-page" id="page-triangle">
-  <div class="hint" style="margin-bottom:10px;">POP CHARGE / MFST CLOSE / 인보이스 발송요청 / 송금완료 / POL·POD 인폼 진행 상황을 체크하는 표예요. <b>📊 엑셀 보기</b>는 BL 한 건이 한 줄이라 건마다 따로 체크하고, 회색 띠(같은 배·화주)의 칸을 누르면 그 묶음 전체를 한 번에 바꿔요. 화주·2ND 배로 거르면 보이는 BL만 모아서 한 번에 처리할 수 있어요. <b>🗂 묶음 보기</b>는 예전처럼 배·화주를 한 줄로 묶어서 보여줘요. 새 건은 표 아래에 엑셀에서 붙여넣고 [추가]를 눌러요. 🔴 <b>실시간 공유돼요</b> — 팀원 누구나 바로 등록·수정할 수 있어요.</div>
+  <div class="hint" style="margin-bottom:10px;">POP CHARGE / MFST CLOSE / 인보이스 발송요청 / 송금완료 / POL·POD 인폼 진행 상황을 체크하는 표예요. <b>화주별로 먼저 나뉘고</b>, 그 안에서 같은 배끼리 회색 띠로 묶여요. BL 한 건이 한 줄이라 건마다 따로 체크하고, 회색 띠의 칸(예: 2/4)을 누르면 그 배 전체를 한 번에 바꿔요. <b>색이 있는 줄만 할 일</b>이에요 (파랑 = 확인중, 노랑 = 송금 대기). 새 건은 맨 위 <b>＋ 새 건 추가</b>나 화주 띠의 <b>＋</b>로 한 건씩, 여러 건은 <b>📋 엑셀에서 붙여넣어 여러 건 추가</b>로 넣어요. 🔴 <b>실시간 공유돼요</b> — 팀원 누구나 바로 등록·수정할 수 있어요.</div>
 
   <div id="triangleFreightPanel" style="display:none;"></div>
 
   <div id="triangleMainArea">
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <span class="xv-viewtoggle" role="group" aria-label="보기 방식">
-        <button type="button" id="triViewExcel" class="xv-viewbtn active" onclick="setTriangleView('excel')">📊 엑셀 보기 (BL별)</button>
-        <button type="button" id="triViewGroup" class="xv-viewbtn" onclick="setTriangleView('group')">🗂 묶음 보기 (배·화주별)</button>
-      </span>
-      <button class="btn generate-btn" onclick="toggleTriangleAddPanel()">➕ 엑셀로 새 건 추가</button>
+      <button class="btn secondary-btn" onclick="toggleTriangleAddPanel()">📂 엑셀 파일 올려서 추가</button>
       <button class="btn secondary-btn" onclick="loadTriangleTab()">🔄 새로고침</button>
       <button class="btn secondary-btn" onclick="toggleTriangleFreightPanel()">💸 운임지불 메시지</button>
     </div>
