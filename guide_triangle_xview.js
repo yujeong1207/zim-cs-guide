@@ -26,6 +26,7 @@
   let tab = "open";          // open(진행중) | done(완료) | all(전체)
   let fShipper = "";         // 화주 칩
   let fSecond = "";          // 2ND 배 거르기
+  let shMoreOpen = false;    // 화주 칩 줄의 [기타 ▾] 작은 창
   let topOpen = false;       // 맨 위 [새 건 추가] 칸
   let pasteOpen = false;     // 맨 위 [붙여넣기] 칸
   let addOpen = "";          // 화주 띠에서 연 [새 건 추가] (그 화주 이름)
@@ -43,6 +44,11 @@
   function saveShFold() { try { localStorage.setItem(SH_FOLD_KEY, JSON.stringify(shFold)); } catch (e) { /* 무시 */ } }
   function saveFold() { try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldMap)); } catch (e) { /* 무시 */ } }
   const esc = (s) => escapeHtml(String(s == null ? "" : s));
+
+  /* ---------- 화주 순서: 자주 쓰는 화주를 항상 맨 앞에, 나머지는 이름순 ---------- */
+  const PIN_SHIPPERS = ["판토스", "팍트라", "유수", "금호타이어"];
+  function shipperRank(name) { const i = PIN_SHIPPERS.indexOf(triangleNormText(name)); return i >= 0 ? i : 100; }
+  function compareShipperNames(a, b) { return shipperRank(a) - shipperRank(b) || String(a).localeCompare(String(b), "ko"); }
 
   /* ---------- 화주별 색 (길라잡이 분위기의 연한 색 / 같은 화주는 항상 같은 색) ---------- */
   const PALETTES = [
@@ -118,13 +124,7 @@
       if (!byShipper.has(k)) byShipper.set(k, { key: k, name: g.shipper, groups: [] });
       byShipper.get(k).groups.push(g);
     });
-    // 화주 순서: 먼저 등록된 화주가 위, 새 화주는 아래 (순서가 자꾸 바뀌지 않게 / 같으면 이름순)
-    const firstSeen = new Map();
-    TRIANGLE_LIST.forEach((e) => {
-      const k = triangleNormText(e.shipper), c = e.createdAt || "";
-      if (!firstSeen.has(k) || (c && (!firstSeen.get(k) || c < firstSeen.get(k)))) firstSeen.set(k, c);
-    });
-    const shipperOrder = (a, b) => (firstSeen.get(a.key) || "").localeCompare(firstSeen.get(b.key) || "") || a.name.localeCompare(b.name, "ko");
+    const shipperOrder = (a, b) => compareShipperNames(a.name, b.name);
     const shippers = Array.from(byShipper.values()).sort(shipperOrder);
     shippers.forEach((s) => {
       s.groups.sort((a, b) => (b.latest || "").localeCompare(a.latest || "") || triangleCompact(a.vessel).localeCompare(triangleCompact(b.vessel)));
@@ -132,9 +132,11 @@
       s.groups.forEach((g) => g.rows.forEach((e) => s.rows.push(e)));
     });
 
+    const openByShipper = new Map();   // 화주 칩에 붙일 "진행중 BL 수"
+    TRIANGLE_LIST.forEach((e) => { if (!triangleEntryComplete(e)) { const k = triangleNormText(e.shipper); openByShipper.set(k, (openByShipper.get(k) || 0) + 1); } });
     const rows = [];
     shippers.forEach((s) => s.rows.forEach((e) => rows.push(e)));
-    return { q, bulkFiltered, shippers, shipperOrder, rows, counts, tabCount, totalGroups: all.length, totalDone: tabCount.done };
+    return { q, bulkFiltered, shippers, shipperOrder, openByShipper, rows, counts, tabCount, totalGroups: all.length, totalDone: tabCount.done };
   }
 
   /* ---------- 그리기 ---------- */
@@ -160,6 +162,24 @@
       + "<b>" + n + "/" + ents.length + "</b><span>" + (all ? "전체 비우기" : "전체 O") + "</span></button>";
   }
 
+  /* 화주 칩 줄: [전체] + 자주 쓰는 화주 + [기타 ▾](나머지는 누르면 뜨는 작은 창) */
+  function shipperChipsHtml(shipperOpts, openBy) {
+    const cnt = (name) => '<span class="xv-chipn">' + (openBy.get(triangleNormText(name)) || 0) + "</span>";
+    const chipBtn = (name) => '<button type="button" class="xv-chipbtn' + (triangleNormText(fShipper) === triangleNormText(name) ? " active" : "") + '" data-act="xshchip" data-name="' + esc(name) + '">' + esc(name) + cnt(name) + "</button>";
+    const pinned = shipperOpts.filter((n) => shipperRank(n) < 100);
+    const others = shipperOpts.filter((n) => shipperRank(n) >= 100);
+    const inOthers = others.some((n) => triangleNormText(n) === triangleNormText(fShipper));
+    let h = '<span class="xv-shchips" role="group" aria-label="화주">'
+      + '<button type="button" class="xv-chipbtn' + (!fShipper ? " active" : "") + '" data-act="xshchip" data-name="">전체</button>'
+      + pinned.map(chipBtn).join("");
+    if (others.length) {
+      h += '<button type="button" class="xv-chipbtn xv-chipmore' + (inOthers ? " active" : "") + '" data-act="xshmore" aria-expanded="' + (shMoreOpen ? "true" : "false") + '">'
+        + (inOthers ? "기타: " + esc(fShipper) + " ✕" : "기타 ▾ (" + others.length + "곳)") + "</button>";
+      if (shMoreOpen) h += '<div class="xv-shpop"><div class="xv-shpop-title">기타 화주 ' + others.length + "곳 · 누르면 그 화주만 보여요</div><div class=\"xv-shpop-list\">" + others.map(chipBtn).join("") + "</div></div>";
+    }
+    return h + "</span>";
+  }
+
   // 맨 위 입력 칸에서 지금 선택된 화주 (직접 쓴 것 > 칩으로 고른 것 > 위 화주 칩으로 거르는 중인 화주)
   function topShipper() { return tNew.trim() || tSh || fShipper || ""; }
 
@@ -168,11 +188,11 @@
     let h = '<div class="xv-addpanel' + (shipperName ? " xv-addpanel-sh" : "") + '">';
     if (!shipperName) {
       h += '<div class="xv-addrow"><b class="xv-addlabel">① 화주</b>';
-      shipperOpts.forEach((s) => {
+      shipperOpts.filter((n) => shipperRank(n) < 100).forEach((s) => {
         const on = !tNew.trim() && triangleNormText(topShipper()) === triangleNormText(s);
         h += '<button type="button" class="xv-chipbtn' + (on ? " active" : "") + '" data-act="xaddsh" data-name="' + esc(s) + '">' + esc(s) + "</button>";
       });
-      h += '<input type="text" class="tx-input xv-addin" style="width:230px" data-act="xadd" data-field="newshipper" list="txDlShipper" value="' + esc(tNew) + '" placeholder="목록에 없는 화주는 여기에 쓰기" aria-label="새 화주" autocomplete="off" spellcheck="false"></div>';
+      h += '<input type="text" class="tx-input xv-addin" style="width:230px" data-act="xadd" data-field="newshipper" list="txDlShipper" value="' + esc(tNew) + '" placeholder="다른 화주 · 처음 쓰는 화주는 이름을 쓰세요" aria-label="새 화주" autocomplete="off" spellcheck="false"></div>';
     }
     h += '<div class="xv-addrow"><b class="xv-addlabel">' + (shipperName ? esc(shipperName) + " 새 건" : "② 건 정보") + "</b>"
       + '<input type="text" class="tx-input xv-addin" style="width:160px" data-act="xadd" data-field="vessel" list="txDlVessel" value="' + esc(dV) + '" placeholder="배 (예: ZS3 16E)" aria-label="배" autocomplete="off" spellcheck="false">'
@@ -206,7 +226,7 @@
     const focusToken = gridCaptureFocus(wrap);
 
     const v = computeView();
-    const shipperOpts = triangleShipperOptions();
+    const shipperOpts = triangleShipperOptions().slice().sort(compareShipperNames);
     const chip = (cls, key, label, n) =>
       '<button type="button" class="tri-chip ' + cls + (triangleChipFilter === key ? " active" : "") + '" onclick="setTriangleChipFilter(\'' + key + '\')">' + label + '<span class="n">' + n + "</span></button>";
     const hasFilter = !!(v.q || fShipper || fSecond || triangleChipFilter);
@@ -221,10 +241,7 @@
     const tabBtn = (key, label) => '<button type="button" class="xv-tab' + (tab === key ? " active" : "") + '" data-act="xtab" data-tab="' + key + '">' + label + " " + v.tabCount[key] + "</button>";
     html += '<div class="xv-toolbar">'
       + '<span class="xv-tabs" role="group" aria-label="보기 범위">' + tabBtn("open", "진행중") + tabBtn("done", "완료") + tabBtn("all", "전체") + "</span>"
-      + '<span class="xv-shchips" role="group" aria-label="화주">'
-      + '<button type="button" class="xv-chipbtn' + (!fShipper ? " active" : "") + '" data-act="xshchip" data-name="">전체</button>'
-      + shipperOpts.map((s) => '<button type="button" class="xv-chipbtn' + (triangleNormText(fShipper) === triangleNormText(s) ? " active" : "") + '" data-act="xshchip" data-name="' + esc(s) + '">' + esc(s) + "</button>").join("")
-      + "</span>"
+      + shipperChipsHtml(shipperOpts, v.openByShipper)
       + '<label class="xv-second">2ND 배 <select class="xv-sel" data-act="xfilter" data-field="second">' + opt("", "전체", fSecond) + opt("__none", "2ND 배 없음", fSecond) + secondOpts.map((s) => opt(s, s, fSecond)).join("") + "</select></label>"
       + (hasFilter ? '<button type="button" class="btn secondary-btn tx-mini" data-act="xfilter-clear">거르기 해제</button>' : "")
       + '<span class="xv-toolbar-right">'
@@ -584,6 +601,8 @@
     wrap.dataset.xvBound = "1";
 
     wrap.addEventListener("click", (e) => {
+      // [기타 ▾] 작은 창 밖을 누르면 닫아요
+      if (shMoreOpen && !e.target.closest(".xv-shpop") && !e.target.closest('[data-act="xshmore"]') && !e.target.closest('[data-act="xshchip"]')) { shMoreOpen = false; renderTriangleList(); }
       const el = e.target.closest("[data-act]");
       if (!el || !wrap.contains(el)) return;
       const act = el.dataset.act;
@@ -602,7 +621,12 @@
         saveShFold(); renderTriangleList();
       }
       else if (act === "xtab") { tab = el.dataset.tab; renderTriangleList(); }
-      else if (act === "xshchip") { fShipper = el.dataset.name || ""; renderTriangleList(); }
+      else if (act === "xshchip") { fShipper = el.dataset.name || ""; shMoreOpen = false; renderTriangleList(); }
+      else if (act === "xshmore") {
+        const inOthers = !!fShipper && shipperRank(fShipper) >= 100;
+        if (inOthers) { fShipper = ""; shMoreOpen = false; } else shMoreOpen = !shMoreOpen;
+        renderTriangleList();
+      }
       else if (act === "xfilter-clear") { fShipper = ""; fSecond = ""; triangleChipFilter = null; const q = document.getElementById("triangleFilter"); if (q) q.value = ""; renderTriangleList(); }
       else if (act === "xtop-toggle") {
         topOpen = !topOpen; if (topOpen) { pasteOpen = false; addOpen = ""; }
