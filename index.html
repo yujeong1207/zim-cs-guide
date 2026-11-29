@@ -94,6 +94,7 @@
       <button class="main-tab-btn" data-tab="templates" onclick="switchMainTab('templates')">✉️ 메일 템플릿</button>
       <button class="main-tab-btn" data-tab="ntf" onclick="switchMainTab('ntf')">📨 공문 발송</button>
       <button class="main-tab-btn" data-tab="toneCheck" onclick="switchMainTab('toneCheck')">✍️ 답장 다듬기</button>
+      <button class="main-tab-btn" data-tab="englishMail" onclick="switchMainTab('englishMail')">🌐 영문 메일 작성</button>
     </div>
   </div>
 
@@ -471,6 +472,11 @@
   </div>
   <textarea id="toneCheckInput" class="tone-input" rows="9" placeholder="여기에 보내려는 답장을 붙여넣어 주세요" oninput="renderToneCheck()"></textarea>
   <div id="toneCheckResult" style="margin-top:14px;"></div>
+</div>
+
+<!-- ===== 🌐 영문 메일 작성 탭 ===== -->
+<div class="tab-page" id="page-englishMail">
+  <div id="englishMailRoot"></div>
 </div>
 
 <!-- ===== 💬 SR 응대 매뉴얼 (수입 CS) 탭 ===== -->
@@ -1078,6 +1084,7 @@
 <script src="guide_case_share_import.js"></script>
 <script src="guide_sr_manual_import.js"></script>
 <script src="guide_tone_check.js"></script>
+<script src="guide_english_mail.js"></script>
 <script src="guide_ntf_archive.js"></script>
 <script src="guide_daily_expression.js"></script>
 <script src="guide_cod.js"></script>
