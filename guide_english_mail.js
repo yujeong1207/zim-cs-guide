@@ -179,12 +179,14 @@ async function emRun(shorter) {
   res.innerHTML = "";
 
   try {
+    const t0 = performance.now();
     const r = await fetch(ENGLISH_MAIL_API_URL, {
       method: "POST",
       headers: { "Content-Type": "text/plain;charset=utf-8" }, // 사전 요청(preflight) 없이 보내려고 text/plain 사용
       body: JSON.stringify(Object.assign({ code: emGetCode() }, input))
     });
     const data = await r.json();
+    data.clientMs = Math.round(performance.now() - t0);
     if (!data.ok) {
       if (data.code === "bad_code") {
         try { localStorage.removeItem(EM_CODE_KEY); } catch (e) {}
@@ -241,7 +243,9 @@ function emRenderResult(d) {
     + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px;">'
     + '<button id="emCopyBodyBtn" class="btn" onclick="emCopyBody()">📋 본문 복사 (서식 유지)</button>'
     + '<button class="btn secondary-btn tone-soft-btn" onclick="emRun(true)">✂️ 더 짧게</button>'
-    + "</div>";
+    + "</div>"
+    + (d.clientMs ? '<div class="hint" style="margin-top:8px;">⏱ 전체 ' + (d.clientMs / 1000).toFixed(1) + "초"
+      + (d.timing ? " (서버 " + (d.timing.total / 1000).toFixed(1) + "초 · AI " + (d.timing.ai / 1000).toFixed(1) + "초)" : "") + "</div>" : "");
 
   res.innerHTML = h;
 }
