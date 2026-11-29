@@ -245,7 +245,8 @@ function emRenderResult(d) {
     + '<button class="btn secondary-btn tone-soft-btn" onclick="emRun(true)">✂️ 더 짧게</button>'
     + "</div>"
     + (d.clientMs ? '<div class="hint" style="margin-top:8px;">⏱ 전체 ' + (d.clientMs / 1000).toFixed(1) + "초"
-      + (d.timing ? " (서버 " + (d.timing.total / 1000).toFixed(1) + "초 · AI " + (d.timing.ai / 1000).toFixed(1) + "초)" : "") + "</div>" : "");
+      + (d.timing ? " (서버 " + (d.timing.total / 1000).toFixed(1) + "초 = 준비 " + ((d.timing.prep || 0) / 1000).toFixed(1)
+        + " + AI " + (d.timing.ai / 1000).toFixed(1) + " + 마무리 " + ((d.timing.post || 0) / 1000).toFixed(1) + ")" : "") + "</div>" : "");
 
   res.innerHTML = h;
 }
