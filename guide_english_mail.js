@@ -71,8 +71,9 @@ function loadEnglishMailTab() {
 
     <textarea id="emText" class="tone-input" rows="6"></textarea>
 
-    <details id="emMore" style="margin-top:8px;">
-      <summary class="hint" style="cursor:pointer;">＋ BL# / 컨테이너 # / 모선명 / POL·POD (선택)</summary>
+    <div id="emMore" style="margin-top:12px;">
+      <div style="font-size:13px;font-weight:700;color:#4b4f6b;">📌 알고 있는 정보가 있으면 적어주세요 <span style="font-weight:400;color:#7a7f9a;">(없으면 비워도 돼요)</span></div>
+      <div style="font-size:12px;color:#7a7f9a;margin-top:2px;">BL#, 컨테이너 번호, 모선명, 포트 정보를 적으면 제목과 본문에 정확하게 들어가요.</div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px;">
         <input id="emBl" class="tone-input" style="padding:8px 12px;flex:2;min-width:200px;" placeholder="BL# (여러 개는 쉼표로)">
         <input id="emCntr" class="tone-input" style="padding:8px 12px;flex:1;min-width:140px;" placeholder="컨테이너 #">
@@ -80,7 +81,7 @@ function loadEnglishMailTab() {
         <input id="emPol" class="tone-input" style="padding:8px 12px;flex:1;min-width:100px;" placeholder="POL">
         <input id="emPod" class="tone-input" style="padding:8px 12px;flex:1;min-width:100px;" placeholder="POD">
       </div>
-    </details>
+    </div>
 
     <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:12px;">
       <label class="hint" style="display:flex;gap:6px;align-items:center;white-space:nowrap;">긴급도
