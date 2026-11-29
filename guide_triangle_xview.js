@@ -17,8 +17,11 @@
   "use strict";
 
   const FOLD_KEY = "triangleXFold_v1";
+  const SH_FOLD_KEY = "triangleXShFold_v1";
   let foldMap = {};
   try { foldMap = JSON.parse(localStorage.getItem(FOLD_KEY) || "{}") || {}; } catch (e) { foldMap = {}; }
+  let shFold = {};   // 화주 띠 접기 (화주 이름 → true 면 접힘 / 각자 브라우저에만 저장)
+  try { shFold = JSON.parse(localStorage.getItem(SH_FOLD_KEY) || "{}") || {}; } catch (e) { shFold = {}; }
 
   let tab = "open";          // open(진행중) | done(완료) | all(전체)
   let fShipper = "";         // 화주 칩
@@ -37,6 +40,7 @@
 
   // 입력 중 표시(dirty)를 풀어서, 저장 뒤 바로 다시 그릴 수 있게 해요
   function clearDirty() { const ae = document.activeElement; if (ae && ae.dataset) ae.dataset.dirty = "0"; }
+  function saveShFold() { try { localStorage.setItem(SH_FOLD_KEY, JSON.stringify(shFold)); } catch (e) { /* 무시 */ } }
   function saveFold() { try { localStorage.setItem(FOLD_KEY, JSON.stringify(foldMap)); } catch (e) { /* 무시 */ } }
   const esc = (s) => escapeHtml(String(s == null ? "" : s));
 
@@ -271,11 +275,17 @@
       const pal = paletteFor(s.name);
       const adding = triangleNormText(addOpen) === triangleNormText(s.name);
       const nOpen = s.rows.filter((e) => !triangleEntryComplete(e)).length;
-      html += '<div class="xv-shhead" style="background:' + pal.bg + ";color:" + pal.fg + '"><b class="xv-shname">' + pal.em + " " + esc(s.name || "화주 미입력") + "</b>"
+      const nCheck = s.rows.filter((e) => entryNeed(e) === "check").length, nRemit = s.rows.filter((e) => entryNeed(e) === "remit").length;
+      // 거르는 중이거나 새 건을 넣는 중이면 접혀 있어도 펼쳐서 보여줘요
+      const shOpen = v.bulkFiltered || adding || !shFold[s.key];
+      html += '<div class="xv-shhead" style="background:' + pal.bg + ";color:" + pal.fg + '"><button type="button" class="xv-shfold" style="color:' + pal.fg + '" data-act="xshfold" data-key="' + esc(s.key) + '" aria-expanded="' + (shOpen ? "true" : "false") + '" title="' + (shOpen ? "이 화주 접기" : "이 화주 펼치기") + '"><span class="xv-caret">' + (shOpen ? "▾" : "▸") + "</span>" + pal.em + " " + esc(s.name || "화주 미입력") + "</button>"
         + "<span>BL " + s.rows.length + "건 · 진행 " + nOpen + " · 완료 " + (s.rows.length - nOpen) + "</span>"
+        + (nCheck ? '<span class="xv-shbadge">💬 확인중 ' + nCheck + "</span>" : "") + (nRemit ? '<span class="xv-shbadge">💸 송금 대기 ' + nRemit + "</span>" : "")
+        + (!shOpen ? '<span class="xv-shnote">접혀 있어요 (화주 이름을 누르면 펼쳐요)</span>' : "")
         + '<button type="button" class="xv-shadd" style="color:' + pal.fg + '" data-act="xsh-add" data-name="' + esc(s.name) + '">' + (adding ? "✕ 닫기" : "＋ " + esc(s.name) + " 새 건 추가") + "</button></div>";
       if (adding) html += addPanelHtml(s.name, shipperOpts);
 
+      if (!shOpen) return;
       s.groups.forEach((g) => {
         const gk = esc(g.key);
         const ov = foldMap[g.key];
@@ -337,6 +347,8 @@
     if (t) {
       foldMap[triangleGroupKey(t.vessel, t.shipper)] = true; saveFold();
       tab = "all"; fShipper = ""; fSecond = "";
+      const sk = triangleNormText(t.shipper);
+      if (shFold[sk]) { delete shFold[sk]; saveShFold(); }
     }
   };
 
@@ -583,6 +595,11 @@
         const cur = foldMap[k] !== undefined ? !!foldMap[k] : !(g && g.done);
         foldMap[k] = !cur; saveFold();
         renderTriangleList();
+      }
+      else if (act === "xshfold") {
+        const k = el.dataset.key;
+        if (shFold[k]) delete shFold[k]; else shFold[k] = true;
+        saveShFold(); renderTriangleList();
       }
       else if (act === "xtab") { tab = el.dataset.tab; renderTriangleList(); }
       else if (act === "xshchip") { fShipper = el.dataset.name || ""; renderTriangleList(); }
