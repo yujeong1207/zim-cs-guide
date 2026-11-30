@@ -590,6 +590,9 @@ function blsrRowHtml(r) {
   const over = r.dueWall != null && r.dueWall < nowWall && !done;
   const badges = [];
   if (isNew) badges.push('<span class="blsr-badge is-new-badge">🆕 NEW</span>');
+  const typeMap = { "SWB": "SWB", "WAYBILL": "SWB", "웨이빌": "SWB", "SUR": "서렌더", "서렌더": "서렌더", "OBL": "OBL", "EBL": "eBL" };
+  const types = Array.from(new Set((r.keys || []).map((k) => typeMap[k]).filter(Boolean)));
+  types.forEach((t) => badges.push('<span class="blsr-badge blsr-type">' + blsrEsc(t) + "</span>"));
   badges.push('<span class="blsr-badge st-' + r.srStatus + '">' + BLSR_STATUS_LABEL[r.srStatus] + "</span>");
   if (r.paidHint) badges.push('<span class="blsr-badge hint-paid">💬 제목에 입금/이체증</span>');
   if (r.eblHint) badges.push('<span class="blsr-badge hint-ebl">eBL 요청?</span>');

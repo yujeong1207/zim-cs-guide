@@ -2570,3 +2570,4 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .blsr-toggle { background: none; border: 0; padding: 0; font: inherit; font-size: 16px; cursor: pointer; color: inherit; text-align: left; }
 .blsr-headinfo { margin-left: 10px; font-size: 14px; color: #374151; }
 .blsr-newtxt { color: #1e40af; font-weight: 700; }
+.blsr-badge.blsr-type { background: #fef3c7; color: #92400e; font-weight: 700; }
