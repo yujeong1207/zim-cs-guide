@@ -1594,6 +1594,8 @@ function loadBlDeskTab() {
   if (!wrap) return;
   blDeskCalcOpen = false;
   wrap.innerHTML = `
+    <div id="blSrBoardWrap"></div>
+
     <div class="bl-calc-bar">
       <button type="button" id="blDeskCalcBtn" class="btn secondary-btn bl-calc-btn" onclick="toggleBlDeskCalc()">🧮 계산기 사용하기</button>
       <span class="hint" style="margin:0;">LAP 연체료 · D/O 비용(오늘 환율 포함) 계산기를 필요할 때만 펼쳐서 쓸 수 있어요</span>
@@ -1634,8 +1636,6 @@ function loadBlDeskTab() {
         <textarea id="blDeskMemo" rows="6" placeholder="예: TDO101 - Freight Note 확인 - PLISM 발급 순서로" style="width:100%; box-sizing:border-box;" oninput="saveDeskMemo('blDeskMemo')"></textarea>
       </div>
     </div>
-
-    <div id="blSrBoardWrap"></div>
 
     <hr style="margin:20px 0; border:none; border-top:1px solid #e5e7eb;">
 
