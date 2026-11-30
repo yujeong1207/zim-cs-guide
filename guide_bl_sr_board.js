@@ -683,6 +683,27 @@ function blsrGoto(sr) {
   if (el && el.scrollIntoView) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("blsr-flash"); setTimeout(() => el.classList.remove("blsr-flash"), 2000); }
 }
 
+/* 모선 안에서 CUCC끼리 이어서 보여줘요. CUCC가 바뀌는 곳마다 얇은 제목줄 + 그 CUCC의 BL 복사 버튼 */
+function blsrRowsByCucc(list) {
+  const key = (r) => r.cucc || "~CUCC 없음";
+  const sorted = list.slice().sort((a, b) => key(a).localeCompare(key(b)) || (a.dueWall == null ? 1e18 : a.dueWall) - (b.dueWall == null ? 1e18 : b.dueWall));
+  let out = "", cur = null;
+  const counts = {};
+  sorted.forEach((r) => { counts[key(r)] = (counts[key(r)] || 0) + 1; });
+  sorted.forEach((r) => {
+    const k = key(r);
+    if (k !== cur) {
+      cur = k;
+      const bls = [];
+      sorted.filter((x) => key(x) === k).forEach((x) => x.bls.forEach((b) => { if (!bls.includes(b.bl)) bls.push(b.bl); }));
+      out += '<div class="blsr-cucc-head"><span class="blsr-cucc">' + blsrEsc(r.cucc || "CUCC 없음") + "</span> · " + counts[k] + "건"
+        + (bls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(bls.join(",")) + '">BL ' + bls.length + "건 복사</button>" : "") + "</div>";
+    }
+    out += blsrRowHtml(r);
+  });
+  return out;
+}
+
 function blsrRowHtml(r) {
   const done = !!blsrDone[r.sr];
   const isNew = blsrNewSet.has(r.sr);
@@ -787,7 +808,7 @@ function renderBlSrBody() {
     + (cnt.nodata ? chip("nodata", "🔄 갱신 필요 " + cnt.nodata) : "")
     + '<label class="blsr-hide"><input type="checkbox" data-blsr="hideDone"' + (blsrHideDone ? " checked" : "") + "> 완료 숨기기 (" + doneN + "건)</label>"
     + "</div>"
-    + '<div class="blsr-filters">정렬 ' + sortChip("vvl", "🚢 모선별 (CUCC로 묶음)") + sortChip("due", "⏱ 기한순") + "</div>";
+    + '<div class="blsr-filters">정렬 ' + sortChip("vvl", "🚢 모선별 (안에서 CUCC순)") + sortChip("due", "⏱ 기한순") + "</div>";
 
   if (!shown.length) {
     html += '<div class="hint" style="margin-top:10px;">조건에 맞는 SR이 없어요.</div>';
@@ -799,7 +820,7 @@ function renderBlSrBody() {
       + "</div>" + shown.map(blsrRowHtml).join("") + "</div>";
   } else {
     const groups = {};
-    const byVc = true;   // 모선 + CUCC로 묶기 (전송은 보통 모선별 CUCC별로 하니까)
+    const byVc = false;   // 큰 묶음은 모선 하나. CUCC는 그 안에서 이어서 정렬해요   // 모선 + CUCC로 묶기 (전송은 보통 모선별 CUCC별로 하니까)
     const vOf = (r) => r.vvl || "(모선 없음)";
     shown.forEach((r) => { const k = byVc ? vOf(r) + "||" + (r.cucc || "CUCC 없음") : vOf(r); (groups[k] = groups[k] || []).push(r); });
     const minDue = (list) => Math.min.apply(null, list.map((r) => (r.dueWall == null ? 1e18 : r.dueWall)));
@@ -821,7 +842,7 @@ function renderBlSrBody() {
       const gNew = list.filter((r) => blsrNewSet.has(r.sr)).length;
       html += '<div class="blsr-group"><div class="blsr-group-head"><button type="button" class="blsr-toggle blsr-gtoggle" data-blsr="gtoggle" data-k="' + blsrEsc(k) + '">' + (closed ? "▸" : "▾") + " 🚢 <b>" + blsrEsc(byVc ? k.split("||")[0] : k) + "</b>" + (byVc ? ' <span class="blsr-cucc">' + blsrEsc(k.split("||")[1]) + "</span>" : "") + "</button>" + (list[0].vvl ? blsrDepartBadge(list[0].vvl) : "") + " · " + list.length + "건" + (gNew ? ' <span class="blsr-newtxt">🆕 ' + gNew + "</span>" : "")
         + (allBls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(allBls.join(",")) + '">' + (byVc ? "이 묶음" : "이 모선") + " BL " + allBls.length + "건 복사</button>" : "")
-        + "</div>" + (closed ? "" : list.map(blsrRowHtml).join("")) + "</div>";
+        + "</div>" + (closed ? "" : blsrRowsByCucc(list)) + "</div>";
     });
   }
 

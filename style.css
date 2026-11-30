@@ -2587,3 +2587,4 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .blsr-gtoggle { font-size: 15px; }
 .blsr-flash { animation: blsrflash 2s ease; }
 @keyframes blsrflash { 0%, 60% { background: #fef08a; } 100% { background: transparent; } }
+.blsr-cucc-head { padding: 5px 12px; background: #f5f3ff; border-top: 1px solid #e5e7eb; font-size: 13px; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
