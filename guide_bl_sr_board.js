@@ -31,6 +31,20 @@ const BLSR_BL_RE = /(?:ZIMU|GOSU)SEL\d{8}(?!\d)/g;
 /* 회신 메일에서 "이전 대화 인용"이 시작되는 표시 (그 아래는 예전 요청일 수 있어서 자르고 읽어요) */
 const BLSR_QUOTE_RE = /(^|\n)[ \t>*]*(?:-{2,}\s*(?:ORIGINAL MESSAGE|원본 메시지)|FROM:|보낸 사람:|보낸사람:|발신:|DE:|ON .{0,80} WROTE:)/i;
 
+/* 본문에서 발행 타입을 찾는 규칙 (회신 메일은 이전 대화 인용 위쪽만 읽어요) */
+const BLSR_TYPE_RULES = [
+  { type: "SWB", re: /(?<![A-Z0-9])SWB(?![A-Z])|SEA\s?WAY\s?BILL|WAY\s?BILL|웨이빌/ },
+  { type: "서렌더", re: /SURRENDER|(?<![A-Z0-9])SUR(?![A-Z])|서렌더|써렌더|썰렌더/ },
+  { type: "OBL", re: /(?<![A-Z0-9])OBL(?![A-Z])|ORIGINAL\s*B\/?L|ORIGINAL\s*BILL|오리지널|오비엘/ },
+  { type: "eBL", re: /(?<![A-Z0-9])E-?BL(?![A-Z])|ELECTRONIC\s*B\/?L/ },
+];
+/* 이런 말이 들어간 문장은 "지금 요청하는 타입"이 아닐 수 있어서 제외해요 */
+const BLSR_TYPE_SKIP = /나중|추후|이후|이따|차후|아니|않|제외|취소|LATER|AFTER|NOT |NO NEED|INSTEAD|WITHOUT|CANCEL|WILL BE DONE/;
+/* "추후/나중에 …" 처럼 미루는 문장 (타입이 같이 나오면 "추후 요청"으로 따로 표시) */
+const BLSR_DEFER_RE = /나중|추후|이후|이따|차후|LATER|AFTER|WILL REQUEST|WILL BE REQUESTED/;
+/* 제목 키워드 → 타입 이름 */
+const BLSR_TITLE_TYPE = { "SWB": "SWB", "WAYBILL": "SWB", "웨이빌": "SWB", "SUR": "서렌더", "서렌더": "서렌더", "OBL": "OBL", "EBL": "eBL" };
+
 const BLSR_FLOW_DOC = "srFlow";              // Firestore secrets/srFlow { url, secret } (입금현황과 같은 방식)
 const BLSR_POLL_MS = 5 * 60 * 1000;          // 자동 갱신 간격
 const BLSR_MAIL_CHUNK = 8;                   // 본문은 한 번에 이만큼씩만 요청
@@ -179,15 +193,28 @@ function blsrHtmlToText(html) {
 }
 
 /* 메일 본문에서 BL 번호 찾기. 회신이면 "이전 대화 인용" 위쪽에서 먼저 찾고, 거기 없으면 전체에서 찾아요 (전달 메일 대비) */
-function blsrBodyBls(html) {
+function blsrBodyScan(html) {
   const text = blsrHtmlToText(html).toUpperCase();
   const m = text.match(BLSR_QUOTE_RE);
+  let area = text;
+  let bls = null;
   if (m && m.index > 0) {
-    const head = blsrExtractBls(text.slice(0, m.index));
-    if (head.length) return head;
+    const head = text.slice(0, m.index);
+    const hb = blsrExtractBls(head);
+    if (hb.length) { bls = hb; area = head; }
   }
-  return blsrExtractBls(text);
+  if (!bls) bls = blsrExtractBls(text);
+  /* "서렌더는 나중에 할게요", "OBL 말고 SWB로"처럼 미루거나 부정하는 문장은 타입 찾기에서 뺍니다 */
+  const sentences = area.split(/[.!?。\n]+/)
+    .map((x) => (/말고|아니라|아니고|INSTEAD OF/.test(x) ? x.split(/말고|아니라|아니고|INSTEAD OF/).pop() : x))   // "OBL 말고 SWB로" → "SWB로"
+    .filter((x) => x.trim() && !BLSR_TYPE_SKIP.test(x));
+  const typeArea = sentences.join("\n");
+  const types = BLSR_TYPE_RULES.filter((r) => r.re.test(typeArea)).map((r) => r.type);
+  const deferArea = area.split(/[.!?。\n]+/).filter((x) => BLSR_DEFER_RE.test(x)).join("\n");
+  const defer = BLSR_TYPE_RULES.filter((r) => r.re.test(deferArea)).map((r) => r.type);
+  return { bls, types, defer };
 }
+function blsrBodyBls(html) { return blsrBodyScan(html).bls; }
 
 function blsrCreditName(cucc) {
   if (!cucc || typeof CREDIT_COMPANIES === "undefined") return "";
@@ -236,6 +263,10 @@ function blsrBuild(items, payCache) {
       srStatus: blsrSrStatus(bls),
       paidHint: BLSR_PAID_HINT.test(t),
       eblHint: BLSR_EBL_HINT.test(t),
+      titleTypes: Array.from(new Set(keys.map((k) => BLSR_TITLE_TYPE[k]).filter(Boolean))),
+      bodyTypes: it.bodyTypes || [],
+      deferTypes: it.bodyDefer || [],
+      holdNeeded: (it.bodyDefer || []).includes("SWB"),
     });
   });
   rows.forEach((r) => {
@@ -277,6 +308,8 @@ function blsrApplyBodies() {
   blsrItems.forEach((i) => {
     const c = blsrBodyCache[i.sr];
     i.bodyBls = c && c.mail === i.mailId ? (c.bls || []) : [];
+    i.bodyTypes = c && c.mail === i.mailId ? (c.types || []) : [];
+    i.bodyDefer = c && c.mail === i.mailId ? (c.defer || []) : [];
   });
 }
 
@@ -351,7 +384,7 @@ async function blsrCallFlow(body) {
 
 /* 새 메일이 온(마지막 받은 메일이 바뀐) SR의 본문만 요청해서 BL 번호만 기억해요 */
 async function blsrFetchBodies() {
-  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId));
+  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId && blsrBodyCache[i.sr].defer));
   if (!need.length) return;
   const ids = Array.from(new Set(need.map((i) => i.mailId)));
   for (let k = 0; k < ids.length; k += BLSR_MAIL_CHUNK) {
@@ -360,10 +393,11 @@ async function blsrFetchBodies() {
     try { rows = await blsrCallFlow({ mode: "mail", ids: chunk }); }
     catch (err) { console.error("메일 본문 가져오기 실패:", err); break; }
     const byId = {};
-    rows.forEach((r) => { if (r && r.activityid) byId[String(r.activityid).toLowerCase()] = blsrBodyBls(r.description); });
+    rows.forEach((r) => { if (r && r.activityid) byId[String(r.activityid).toLowerCase()] = blsrBodyScan(r.description); });
     need.forEach((i) => {
       if (!chunk.includes(i.mailId)) return;
-      blsrBodyCache[i.sr] = { mail: i.mailId, bls: byId[i.mailId] || [] };
+      const sc = byId[i.mailId] || { bls: [], types: [], defer: [] };
+      blsrBodyCache[i.sr] = { mail: i.mailId, bls: sc.bls, types: sc.types, defer: sc.defer };
     });
     blsrSaveBodyCache();
     blsrApplyBodies();
@@ -470,11 +504,11 @@ function blsrApplyOpen() {
 }
 
 /* 접어둬도 머리줄에 건수는 보이게 */
-function blsrUpdateHeadInfo(issueN, readyN, newN) {
+function blsrUpdateHeadInfo(issueN, readyN, newN, holdN) {
   const el = document.getElementById("blsrHeadInfo");
   if (!el) return;
   el.innerHTML = blsrItems.length
-    ? "발행 요청 <b>" + issueN + "건</b> · 발행 가능 <b>" + readyN + "건</b>" + (newN ? ' · <span class="blsr-newtxt">🆕 새 SR ' + newN + "건</span>" : "")
+    ? "발행 요청 <b>" + issueN + "건</b> · 발행 가능 <b>" + readyN + "건</b>" + (newN ? ' · <span class="blsr-newtxt">🆕 새 SR ' + newN + "건</span>" : "") + (holdN ? ' · <span class="blsr-holdtxt">🚫 홀딩 불가 안내 ' + holdN + "건</span>" : "")
     : "";
 }
 
@@ -590,9 +624,15 @@ function blsrRowHtml(r) {
   const over = r.dueWall != null && r.dueWall < nowWall && !done;
   const badges = [];
   if (isNew) badges.push('<span class="blsr-badge is-new-badge">🆕 NEW</span>');
-  const typeMap = { "SWB": "SWB", "WAYBILL": "SWB", "웨이빌": "SWB", "SUR": "서렌더", "서렌더": "서렌더", "OBL": "OBL", "EBL": "eBL" };
-  const types = Array.from(new Set((r.keys || []).map((k) => typeMap[k]).filter(Boolean)));
-  types.forEach((t) => badges.push('<span class="blsr-badge blsr-type">' + blsrEsc(t) + "</span>"));
+  r.titleTypes.forEach((t) => badges.push('<span class="blsr-badge blsr-type">' + blsrEsc(t) + "</span>"));
+  const bodyOnlyTypes = r.bodyTypes.filter((t) => !r.titleTypes.includes(t));
+  bodyOnlyTypes.forEach((t) => badges.push('<span class="blsr-badge blsr-type from-body" title="메일 본문에서 찾은 타입">📄 ' + blsrEsc(t) + "</span>"));
+  r.deferTypes.forEach((t) => badges.push(t === "SWB"
+    ? '<span class="blsr-badge blsr-hold">🚫 SWB 추후 요청 · 홀딩 불가 안내 필요</span>'
+    : '<span class="blsr-badge blsr-defer">⏸ ' + blsrEsc(t) + " 추후 요청 · 지금 발행 아님</span>"));
+  if (r.titleTypes.length && r.bodyTypes.length && !r.bodyTypes.some((t) => r.titleTypes.includes(t))) {
+    badges.push('<span class="blsr-badge blsr-typewarn">⚠️ 제목과 본문 타입이 달라요 — 메일 확인</span>');
+  }
   badges.push('<span class="blsr-badge st-' + r.srStatus + '">' + BLSR_STATUS_LABEL[r.srStatus] + "</span>");
   if (r.paidHint) badges.push('<span class="blsr-badge hint-paid">💬 제목에 입금/이체증</span>');
   if (r.eblHint) badges.push('<span class="blsr-badge hint-ebl">eBL 요청?</span>');
@@ -634,16 +674,17 @@ function renderBlSrBody() {
 
   const issue = all.issue.filter(ownerOk);
   const others = all.others.filter(ownerOk);
-  const cnt = { ready: 0, check: 0, nobl: 0, nodata: 0 };
-  issue.forEach((r) => { if (!blsrDone[r.sr]) cnt[r.srStatus]++; });
+  const cnt = { ready: 0, check: 0, nobl: 0, nodata: 0, hold: 0 };
+  issue.forEach((r) => { if (!blsrDone[r.sr]) { cnt[r.srStatus]++; if (r.holdNeeded) cnt.hold++; } });
   const doneN = issue.filter((r) => blsrDone[r.sr]).length;
   const newIssueN = issue.filter((r) => blsrNewSet.has(r.sr)).length;
 
-  blsrUpdateHeadInfo(issue.length - doneN, cnt.ready, blsrNewSet.size);
+  blsrUpdateHeadInfo(issue.length - doneN, cnt.ready, blsrNewSet.size, cnt.hold);
 
   let shown = issue;
   if (blsrHideDone) shown = shown.filter((r) => !blsrDone[r.sr]);
-  if (blsrStatusFilter !== "all") shown = shown.filter((r) => r.srStatus === blsrStatusFilter);
+  if (blsrStatusFilter === "hold") shown = shown.filter((r) => r.holdNeeded);
+  else if (blsrStatusFilter !== "all") shown = shown.filter((r) => r.srStatus === blsrStatusFilter);
 
   const chip = (v, label) => '<button type="button" class="blsr-chip' + (blsrStatusFilter === v ? " on" : "") + '" data-blsr="status" data-v="' + v + '">' + label + "</button>";
   const sortChip = (v, label) => '<button type="button" class="blsr-chip' + (blsrSort === v ? " on" : "") + '" data-blsr="sort" data-v="' + v + '">' + label + "</button>";
@@ -666,6 +707,7 @@ function renderBlSrBody() {
     + chip("ready", "✅ 발행 가능 " + cnt.ready)
     + chip("check", "⏳ 입금 확인 필요 " + cnt.check)
     + chip("nobl", "❓ BL 번호 없음 " + cnt.nobl)
+    + (cnt.hold ? chip("hold", "🚫 홀딩 불가 안내 필요 " + cnt.hold) : "")
     + (cnt.nodata ? chip("nodata", "🔄 갱신 필요 " + cnt.nodata) : "")
     + '<label class="blsr-hide"><input type="checkbox" data-blsr="hideDone"' + (blsrHideDone ? " checked" : "") + "> 완료 숨기기 (" + doneN + "건)</label>"
     + "</div>"
@@ -706,5 +748,5 @@ function renderBlSrBody() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { blsrParseAoa, blsrMatchIssue, blsrExtractBls, blsrBuild, blsrBlStatus, blsrFmtWall, blsrToWallMs, blsrMapDataverse, blsrBodyBls, blsrHtmlToText, BLSR_ISSUE_RULES };
+  module.exports = { blsrParseAoa, blsrMatchIssue, blsrExtractBls, blsrBuild, blsrBlStatus, blsrFmtWall, blsrToWallMs, blsrMapDataverse, blsrBodyBls, blsrBodyScan, blsrHtmlToText, BLSR_ISSUE_RULES };
 }

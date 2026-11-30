@@ -2571,3 +2571,8 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .blsr-headinfo { margin-left: 10px; font-size: 14px; color: #374151; }
 .blsr-newtxt { color: #1e40af; font-weight: 700; }
 .blsr-badge.blsr-type { background: #fef3c7; color: #92400e; font-weight: 700; }
+.blsr-badge.blsr-type.from-body { background: #fff; border: 1px dashed #d97706; }
+.blsr-badge.blsr-typewarn { background: #fee2e2; color: #b91c1c; font-weight: 700; }
+.blsr-badge.blsr-hold { background: #ffedd5; color: #c2410c; font-weight: 700; }
+.blsr-badge.blsr-defer { background: #f3f4f6; color: #4b5563; }
+.blsr-holdtxt { color: #c2410c; font-weight: 700; }
