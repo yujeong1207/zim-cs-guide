@@ -2582,3 +2582,8 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .blsr-depart.none { background: #f3f4f6; color: #6b7280; }
 .blsr-bl-type { display: inline-block; padding: 0 5px; margin-left: 2px; border-radius: 5px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; }
 .blsr-typecount { font-size: 12px; color: #92400e; margin-left: 6px; }
+.blsr-new { flex-direction: column; align-items: flex-start; gap: 4px; }
+.blsr-newitem { font-size: 13px; color: #1f2937; }
+.blsr-gtoggle { font-size: 15px; }
+.blsr-flash { animation: blsrflash 2s ease; }
+@keyframes blsrflash { 0%, 60% { background: #fef08a; } 100% { background: transparent; } }

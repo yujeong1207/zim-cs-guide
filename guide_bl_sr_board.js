@@ -69,6 +69,7 @@ let blsrNewSet = new Set();
 let blsrFlowCreds = null;
 let blsrBusy = false;
 let blsrOpen = true;
+let blsrCollapsed = {};        // 모선별 보기에서 접어둔 모선 (이 탭이 열려 있는 동안만 기억)
 let blsrTimer = null;
 let blsrBaseTitle = null;
 
@@ -643,6 +644,12 @@ function blsrOnClick(e) {
     blsrStatusFilter = t.dataset.v; renderBlSrBody();
   } else if (act === "sort") {
     blsrSort = t.dataset.v; renderBlSrBody();
+  } else if (act === "gtoggle") {
+    const k = t.dataset.k;
+    if (blsrCollapsed[k]) delete blsrCollapsed[k]; else blsrCollapsed[k] = true;
+    renderBlSrBody();
+  } else if (act === "goto") {
+    blsrGoto(t.dataset.sr);
   } else if (act === "ackNew") {
     blsrAckNew(); renderBlSrBody();
   } else if (act === "copyBl") {
@@ -659,6 +666,21 @@ function blsrDepartBadge(vvl) {
   if (!d.found) return '<span class="blsr-depart none" title="길라잡이 모선 일정에 이 모선이 없어요">🚩 출항일 미등록</span>';
   const t = blsrDepartText(d.date);
   return '<span class="blsr-depart' + t.cls + '" title="' + blsrEsc(d.name) + '">🚩 ' + blsrEsc(t.text) + "</span>";
+}
+
+/* 새 SR 번호를 누르면 그 줄로 이동 (접힌 모선이면 펼치고, "그 외" 목록이면 그걸 열어요) */
+function blsrGoto(sr) {
+  const find = () => document.getElementById("blsr-row-" + sr);
+  let el = find();
+  if (!el) {
+    const it = blsrItems.find((i) => i.sr === sr);
+    if (it && blsrCollapsed[it.vvl || "(모선 없음)"]) { delete blsrCollapsed[it.vvl || "(모선 없음)"]; renderBlSrBody(); el = find(); }
+  }
+  if (!el) {
+    const others = document.querySelector(".blsr-others");
+    if (others) { others.open = true; el = Array.from(others.querySelectorAll(".blsr-other")).find((e) => e.textContent.indexOf(sr) >= 0) || others; }
+  }
+  if (el && el.scrollIntoView) { el.scrollIntoView({ behavior: "smooth", block: "center" }); el.classList.add("blsr-flash"); setTimeout(() => el.classList.remove("blsr-flash"), 2000); }
 }
 
 function blsrRowHtml(r) {
@@ -694,7 +716,7 @@ function blsrRowHtml(r) {
     ? '<div class="blsr-related">🔗 같은 BL의 다른 SR: ' + r.related.map(blsrEsc).join(", ") + "</div>" : "";
   const copyAll = r.bls.length > 1
     ? '<button type="button" class="blsr-mini" data-blsr="copySr" data-bls="' + blsrEsc(r.bls.map((b) => b.bl).join(",")) + '">BL ' + r.bls.length + "건 복사</button>" : "";
-  return '<div class="blsr-row' + (done ? " is-done" : "") + (isNew ? " is-new" : "") + '">'
+  return '<div class="blsr-row' + (done ? " is-done" : "") + (isNew ? " is-new" : "") + '" id="blsr-row-' + blsrEsc(r.sr) + '">'
     + '<input type="checkbox" class="blsr-check" data-blsr="done" data-sr="' + blsrEsc(r.sr) + '"' + (done ? " checked" : "") + ' title="처리 완료 체크">'
     + '<div class="blsr-main">'
     + '<div class="blsr-line1"><b class="blsr-sr">' + blsrEsc(r.sr) + "</b>"
@@ -742,8 +764,14 @@ function renderBlSrBody() {
 
   let html = payNote;
   if (blsrNewSet.size) {
-    html += '<div class="blsr-new">🆕 <b>새 SR ' + blsrNewSet.size + "건</b>" + (newIssueN ? " (발행 요청 " + newIssueN + "건)" : "")
-      + ' <button type="button" class="blsr-mini" data-blsr="ackNew">확인했어요</button></div>';
+    const newRows = blsrItems.filter((i) => blsrNewSet.has(i.sr));
+    const show = newRows.slice(0, 8);
+    html += '<div class="blsr-new"><div>🆕 <b>새로 들어온 SR ' + blsrNewSet.size + "건</b>" + (newIssueN ? " (발행 요청 " + newIssueN + "건)" : "")
+      + ' <button type="button" class="blsr-mini" data-blsr="ackNew">확인했어요</button></div>'
+      + show.map((i) => '<div class="blsr-newitem"><button type="button" class="blsr-mini" data-blsr="goto" data-sr="' + blsrEsc(i.sr) + '">' + blsrEsc(i.sr) + "</button> "
+        + blsrEsc(i.owner || "-") + " · " + blsrEsc(i.title.length > 60 ? i.title.slice(0, 60) + "…" : i.title) + (blsrMatchIssue(i.title).length ? "" : " <span class=\"hint\" style=\"margin:0;\">(발행 키워드 없음)</span>") + "</div>").join("")
+      + (newRows.length > show.length ? '<div class="hint" style="margin:0;">외 ' + (newRows.length - show.length) + "건</div>" : "")
+      + "</div>";
   }
   html += '<div class="blsr-summary">총 ' + blsrItems.length + "건 중 <b>발행 요청 " + issue.length + "건</b>"
     + (srcNote ? ' <span class="hint" style="margin:0;">(' + blsrEsc(srcNote) + ")</span>" : "") + "</div>"
@@ -780,9 +808,11 @@ function renderBlSrBody() {
       const list = groups[k];
       const allBls = [];
       list.forEach((r) => r.bls.forEach((b) => { if (!allBls.includes(b.bl)) allBls.push(b.bl); }));
-      html += '<div class="blsr-group"><div class="blsr-group-head">🚢 <b>' + blsrEsc(k) + "</b>" + (list[0].vvl ? blsrDepartBadge(list[0].vvl) : "") + " · " + list.length + "건"
+      const closed = !!blsrCollapsed[k];
+      const gNew = list.filter((r) => blsrNewSet.has(r.sr)).length;
+      html += '<div class="blsr-group"><div class="blsr-group-head"><button type="button" class="blsr-toggle blsr-gtoggle" data-blsr="gtoggle" data-k="' + blsrEsc(k) + '">' + (closed ? "▸" : "▾") + " 🚢 <b>" + blsrEsc(k) + "</b></button>" + (list[0].vvl ? blsrDepartBadge(list[0].vvl) : "") + " · " + list.length + "건" + (gNew ? ' <span class="blsr-newtxt">🆕 ' + gNew + "</span>" : "")
         + (allBls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(allBls.join(",")) + '">이 모선 BL ' + allBls.length + "건 복사</button>" : "")
-        + "</div>" + list.map(blsrRowHtml).join("") + "</div>";
+        + "</div>" + (closed ? "" : list.map(blsrRowHtml).join("")) + "</div>";
     });
   }
 
