@@ -84,13 +84,7 @@ function blsrVesselDeparture(vvl) {
 function blsrDepartText(d) {
   const m = String(d || "").match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}:\d{2}))?/);
   if (!m) return { text: "출항일 미입력", cls: "" };
-  const t = m[2] + "/" + m[3] + (m[4] && m[4] !== "00:00" ? " " + m[4] : "");
-  const today = new Date(); const pad = (n) => String(n).padStart(2, "0");
-  const ymd = today.getFullYear() + "-" + pad(today.getMonth() + 1) + "-" + pad(today.getDate());
-  const day = m[1] + "-" + m[2] + "-" + m[3];
-  if (day < ymd) return { text: "출항 " + t + " (지남)", cls: " past" };
-  if (day === ymd) return { text: "출항 오늘 " + t, cls: " today" };
-  return { text: "출항 " + t, cls: "" };
+  return { text: "출항 " + m[2] + "/" + m[3] + (m[4] ? " " + m[4] : ""), cls: "" };
 }
 
 /* ---------------- 순수 함수 (화면과 상관없는 계산) ---------------- */
@@ -706,7 +700,7 @@ function blsrRowHtml(r) {
     + '<div class="blsr-line1"><b class="blsr-sr">' + blsrEsc(r.sr) + "</b>"
     + '<span class="blsr-owner">' + blsrEsc(r.owner || "-") + "</span>"
     + '<span class="blsr-due' + (over ? " over" : "") + '">기한 ' + blsrFmtWall(r.dueWall) + (over ? " ⚠️ 지남" : "") + "</span>"
-    + (r.vvl ? '<span class="blsr-vvl">🚢 ' + blsrEsc(r.vvl) + "</span>" + blsrDepartBadge(r.vvl) : "")
+    + (r.vvl ? '<span class="blsr-vvl">🚢 ' + blsrEsc(r.vvl) + "</span>" + (blsrSort === "due" ? blsrDepartBadge(r.vvl) : "") : "")
     + '<span class="blsr-cucc">' + blsrEsc(r.cucc || "CUCC 없음") + "</span>" + badges.join("") + "</div>"
     + '<div class="blsr-title">' + blsrEsc(r.title) + "</div>"
     + '<div class="blsr-bls">' + (bls || '<span class="hint" style="margin:0;">제목/Consignment/본문에서 BL 번호를 못 찾았어요 → 메일을 직접 확인해주세요</span>') + copyAll + countNote + "</div>"
@@ -786,7 +780,7 @@ function renderBlSrBody() {
       const list = groups[k];
       const allBls = [];
       list.forEach((r) => r.bls.forEach((b) => { if (!allBls.includes(b.bl)) allBls.push(b.bl); }));
-      html += '<div class="blsr-group"><div class="blsr-group-head">🚢 <b>' + blsrEsc(k) + "</b> · " + list.length + "건"
+      html += '<div class="blsr-group"><div class="blsr-group-head">🚢 <b>' + blsrEsc(k) + "</b>" + (list[0].vvl ? blsrDepartBadge(list[0].vvl) : "") + " · " + list.length + "건"
         + (allBls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(allBls.join(",")) + '">이 모선 BL ' + allBls.length + "건 복사</button>" : "")
         + "</div>" + list.map(blsrRowHtml).join("") + "</div>";
     });
