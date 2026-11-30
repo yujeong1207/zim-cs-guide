@@ -8,9 +8,30 @@
 const NTF_ARCHIVE_COLLECTION = "ntf_archive"; // Firestore 컬렉션 이름
 const NTF_ARCHIVE_AUTHOR_KEY = "ntf_archive_author"; // 이 브라우저에 마지막으로 고른 작성자를 기억해두는 localStorage 키
 
+const NTF_ARCHIVE_COLLAPSED_KEY = "ntf_archive_collapsed"; // 저장 목록을 접어뒀는지 기억하는 localStorage 키
+
 let NTF_ARCHIVE_LIST = [];
 let ntfArchiveUnsubscribe = null;
 let ntfArchiveExpanded = new Set(); // 미리보기를 펼쳐서 보고 있는 카드 id 모음
+
+/* 저장된 공문 목록 접기/펼치기 - 접어둔 상태는 이 브라우저에 기억해서 다음에 열어도 유지 */
+function isNtfArchiveCollapsed() {
+  try { return localStorage.getItem(NTF_ARCHIVE_COLLAPSED_KEY) === "1"; } catch (e) { return false; }
+}
+
+function applyNtfArchiveCollapsed() {
+  const body = document.getElementById("ntfArchiveBody");
+  const btn = document.getElementById("ntfArchiveToggleBtn");
+  if (!body || !btn) return;
+  const collapsed = isNtfArchiveCollapsed();
+  body.style.display = collapsed ? "none" : "";
+  btn.textContent = collapsed ? "▼ 펼치기" : "▲ 접기";
+}
+
+function toggleNtfArchiveCollapsed() {
+  try { localStorage.setItem(NTF_ARCHIVE_COLLAPSED_KEY, isNtfArchiveCollapsed() ? "0" : "1"); } catch (e) { /* 무시 */ }
+  applyNtfArchiveCollapsed();
+}
 
 /* "작성자" 드롭다운 채우기 - 이전에 골랐던 값을 기억해서 다음에도 자동 선택되게 함 */
 function initNtfAuthorSelect() {
@@ -102,6 +123,7 @@ async function deleteNtfArchiveFromServer(id) {
 /* 탭을 열 때 호출 - 처음 한 번만 실시간 구독 시작, 팀원 누가 저장/삭제하면 자동 반영.
    forceRefresh=true(새로고침 버튼)일 때만 구독을 끊고 다시 읽어옴. */
 async function loadNtfArchiveTab(forceRefresh) {
+  applyNtfArchiveCollapsed();
   const wrap = document.getElementById("ntfArchiveListWrap");
   if (liveSubscribed.ntfArchive && !forceRefresh) { renderNtfArchiveList(); return; }
   if (forceRefresh && ntfArchiveUnsubscribe) { ntfArchiveUnsubscribe(); ntfArchiveUnsubscribe = null; liveSubscribed.ntfArchive = false; }
@@ -198,6 +220,13 @@ function buildNtfArchiveRow(n) {
   htmlBtn.onclick = () => downloadNtfArchiveFile(n.id, "html");
   actions.appendChild(htmlBtn);
 
+  const pdfBtn = document.createElement("button");
+  pdfBtn.className = "btn secondary-btn";
+  pdfBtn.style.cssText = "padding:4px 10px;font-size:12px;";
+  pdfBtn.textContent = "📕 PDF";
+  pdfBtn.onclick = () => downloadNtfArchivePdf(n.id, pdfBtn);
+  actions.appendChild(pdfBtn);
+
   const docBtn = document.createElement("button");
   docBtn.className = "btn secondary-btn";
   docBtn.style.cssText = "padding:4px 10px;font-size:12px;";
@@ -244,6 +273,22 @@ function downloadNtfArchiveFile(id, kind) {
   URL.revokeObjectURL(url);
 }
 
+/* 보관함에 저장된 공문을 PDF로 받기. PDF 파일 자체를 따로 저장해두지 않고, 저장돼 있는
+   공문 내용(wordDoc)으로 그때그때 만들기 때문에 예전에 저장한 공문도 똑같이 받을 수 있어요. */
+async function downloadNtfArchivePdf(id, btn) {
+  const item = NTF_ARCHIVE_LIST.find((n) => n.id === id);
+  if (!item) return;
+  const content = item.wordDoc || item.htmlDoc;
+  if (!content) { alert("저장된 파일 내용을 찾을 수 없어요."); return; }
+  const oldText = btn ? btn.textContent : "";
+  if (btn) { btn.disabled = true; btn.textContent = "⏳ 만드는 중..."; }
+  try {
+    await saveNtfHtmlAsPdf(content, item.title || "공문");
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = oldText; }
+  }
+}
+
 async function deleteNtfArchiveEntry(id) {
   const item = NTF_ARCHIVE_LIST.find((n) => n.id === id);
   if (!item) return;
@@ -276,6 +321,8 @@ async function saveGeneratedNtfToArchive(idx, tpl, out) {
 
   const result = await submitNtfArchiveToServer(entry);
   if (!result.ok) { alert("보관함 저장에 실패했어요: " + (result.error || "알 수 없는 오류")); return; }
-  alert("☁️ 팀 보관함에 저장됐어요! \"저장된 공문\" 목록에서 언제든 다시 찾아 다운로드할 수 있어요.");
   loadNtfArchiveTab();
+  alert("☁️ 팀 보관함에 저장됐어요! PDF 파일도 같이 내려받아져요. \"저장된 공문\" 목록에서 언제든 HTML/Word/PDF로 다시 받을 수 있어요.");
+  // 저장은 이미 끝났으니, PDF 생성이 실패해도 저장에는 영향 없음 (실패하면 안내창만 뜸)
+  await saveNtfHtmlAsPdf(builtWord.htm, builtWord.title);
 }

@@ -1724,8 +1724,12 @@ async function saveNtfAsPdf(idx) {
   // 강제할 필요가 없는 고정폭 캡처라서).
   const built = buildNtfDocumentHtml(idx, true);
   if (!built) return;
-  const { htm, title } = built;
+  await saveNtfHtmlAsPdf(built.htm, built.title);
+}
 
+/* 완성된 공문 HTML 문서(<html>...</html> 문자열)를 받아 PDF로 저장한다.
+   "PDF로 저장" 버튼과, 팀 보관함의 저장분(옛날 것 포함) PDF 받기가 같이 쓴다. */
+async function saveNtfHtmlAsPdf(htm, title) {
   let wrapper;
   try {
     await Promise.all([ensureHtml2CanvasLoaded(), ensureJsPdfLoaded()]);
