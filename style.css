@@ -2567,3 +2567,6 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .blsr-badge.is-new-badge { background: #dbeafe; color: #1e40af; font-weight: 700; }
 .blsr-vvl { padding: 1px 6px; border-radius: 6px; background: #f3f4f6; color: #374151; font-size: 12px; }
 .blsr-bl.from-body { border-style: dashed; }
+.blsr-toggle { background: none; border: 0; padding: 0; font: inherit; font-size: 16px; cursor: pointer; color: inherit; text-align: left; }
+.blsr-headinfo { margin-left: 10px; font-size: 14px; color: #374151; }
+.blsr-newtxt { color: #1e40af; font-weight: 700; }

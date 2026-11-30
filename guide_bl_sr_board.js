@@ -40,6 +40,7 @@ const BLSR_SEEN_KEY = "blsr_seen_v1";        // 이미 본 SR 번호들
 const BLSR_BODY_KEY = "blsr_bodybls_v1";     // 본문에서 찾은 BL 번호 (SR번호 → {mail, bls}) — 본문 자체는 저장 안 함
 const BLSR_SESSION_KEY = "blsr_items_v1";    // 엑셀로 올린 내용 (이 탭이 열려 있는 동안만)
 const BLSR_OWNER_KEY = "blsr_owner_v1";
+const BLSR_OPEN_KEY = "blsr_open_v1";        // 보드 펼침/접힘 상태
 
 let blsrItems = [];            // 현재 SR 목록
 let blsrSource = "";           // "flow" | "excel"
@@ -53,6 +54,7 @@ let blsrBodyCache = {};
 let blsrNewSet = new Set();
 let blsrFlowCreds = null;
 let blsrBusy = false;
+let blsrOpen = true;
 let blsrTimer = null;
 let blsrBaseTitle = null;
 
@@ -428,9 +430,11 @@ function renderBlSrBoard() {
 
   wrap.innerHTML = `
     <div class="blsr-box">
-      <div class="blsr-head"><b>📥 발행 요청 SR 보드</b>
-        <span class="hint" style="margin:0;">ZRM의 우리 팀 SR을 5분마다 자동으로 가져와서, 제목에 SWB·SUR·OBL·서렌더·웨이빌·발행이 있는 SR만 모아 BL마다 입금/신용 상태를 보여줘요. 메일 본문은 이 화면 안에서만 읽고 저장하지 않아요.</span>
+      <div class="blsr-head"><button type="button" class="blsr-toggle" data-blsr="toggle" id="blsrToggle" aria-expanded="true">▾ <b>📥 발행 요청 SR 보드</b></button>
+        <span id="blsrHeadInfo" class="blsr-headinfo"></span>
+        <span class="hint blsr-desc" style="margin:0;">ZRM의 우리 팀 SR을 5분마다 자동으로 가져와서, 제목에 SWB·SUR·OBL·서렌더·웨이빌·발행이 있는 SR만 모아 BL마다 입금/신용 상태를 보여줘요. 메일 본문은 이 화면 안에서만 읽고 저장하지 않아요.</span>
       </div>
+      <div id="blsrInner">
       <div class="blsr-bar">
         <button type="button" class="btn generate-btn" data-blsr="refreshFlow">🔄 지금 갱신</button>
         <button type="button" class="btn secondary-btn" data-blsr="refreshPay">💰 입금현황 갱신</button>
@@ -440,7 +444,10 @@ function renderBlSrBoard() {
         <span id="blsrMsg" class="hint" style="margin:0;"></span>
       </div>
       <div id="blsrBody"></div>
+      </div>
     </div>`;
+  try { blsrOpen = localStorage.getItem(BLSR_OPEN_KEY) !== "0"; } catch (e) { blsrOpen = true; }
+  blsrApplyOpen();
   blsrBind(wrap);
 
   if (blsrItems.length) { blsrApplyBodies(); renderBlSrBody(); } else { blsrLoadSession(); renderBlSrBody(); }
@@ -452,6 +459,23 @@ async function blsrInitData() {
   if (!c) { blsrSay(blsrItems.length ? "" : "SR 연동 정보가 아직 없어요. 지금은 ZRM 엑셀을 올려서 써주세요."); return; }
   blsrStartAuto();
   blsrRefreshFlow();
+}
+
+function blsrApplyOpen() {
+  const inner = document.getElementById("blsrInner"), btn = document.getElementById("blsrToggle");
+  if (inner) inner.style.display = blsrOpen ? "" : "none";
+  if (btn) { btn.setAttribute("aria-expanded", blsrOpen ? "true" : "false"); btn.firstChild.nodeValue = blsrOpen ? "▾ " : "▸ "; }
+  const d = document.querySelector("#blSrBoardWrap .blsr-desc");
+  if (d) d.style.display = blsrOpen ? "" : "none";
+}
+
+/* 접어둬도 머리줄에 건수는 보이게 */
+function blsrUpdateHeadInfo(issueN, readyN, newN) {
+  const el = document.getElementById("blsrHeadInfo");
+  if (!el) return;
+  el.innerHTML = blsrItems.length
+    ? "발행 요청 <b>" + issueN + "건</b> · 발행 가능 <b>" + readyN + "건</b>" + (newN ? ' · <span class="blsr-newtxt">🆕 새 SR ' + newN + "건</span>" : "")
+    : "";
 }
 
 function blsrBind(wrap) {
@@ -535,7 +559,11 @@ function blsrOnClick(e) {
   const t = e.target.closest ? e.target.closest("[data-blsr]") : null;
   if (!t) return;
   const act = t.dataset.blsr;
-  if (act === "refreshFlow") {
+  if (act === "toggle") {
+    blsrOpen = !blsrOpen;
+    try { localStorage.setItem(BLSR_OPEN_KEY, blsrOpen ? "1" : "0"); } catch (err) { /* 무시 */ }
+    blsrApplyOpen();
+  } else if (act === "refreshFlow") {
     blsrRefreshFlow();
   } else if (act === "refreshPay") {
     if (typeof refreshPaymentData !== "function") return;
@@ -592,6 +620,7 @@ function renderBlSrBody() {
   const body = document.getElementById("blsrBody");
   if (!body) return;
   if (!blsrItems.length) {
+    blsrUpdateHeadInfo(0, 0, 0);
     body.innerHTML = '<div class="hint" style="margin-top:10px;">아직 불러온 SR이 없어요. "🔄 지금 갱신"을 눌러보거나, ZRM "CS TEAM ASSIGNED SR" 뷰를 Excel로 내보낸 파일을 올려주세요.</div>';
     return;
   }
@@ -606,6 +635,8 @@ function renderBlSrBody() {
   issue.forEach((r) => { if (!blsrDone[r.sr]) cnt[r.srStatus]++; });
   const doneN = issue.filter((r) => blsrDone[r.sr]).length;
   const newIssueN = issue.filter((r) => blsrNewSet.has(r.sr)).length;
+
+  blsrUpdateHeadInfo(issue.length - doneN, cnt.ready, blsrNewSet.size);
 
   let shown = issue;
   if (blsrHideDone) shown = shown.filter((r) => !blsrDone[r.sr]);
