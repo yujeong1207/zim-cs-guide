@@ -61,7 +61,7 @@ let blsrSource = "";           // "flow" | "excel"
 let blsrUpdatedAt = null;
 let blsrOwnerFilter = "";
 let blsrStatusFilter = "all";
-let blsrSort = "due";          // "due" 기한순 | "vvl" 모선별
+let blsrSort = "vvl";          // "vvl" 모선별(모선 + CUCC로 묶음) | "due" 기한순
 let blsrHideDone = true;
 let blsrDone = {};
 let blsrBodyCache = {};
@@ -787,7 +787,7 @@ function renderBlSrBody() {
     + (cnt.nodata ? chip("nodata", "🔄 갱신 필요 " + cnt.nodata) : "")
     + '<label class="blsr-hide"><input type="checkbox" data-blsr="hideDone"' + (blsrHideDone ? " checked" : "") + "> 완료 숨기기 (" + doneN + "건)</label>"
     + "</div>"
-    + '<div class="blsr-filters">정렬 ' + sortChip("due", "⏱ 기한순") + sortChip("vvl", "🚢 모선별") + "</div>";
+    + '<div class="blsr-filters">정렬 ' + sortChip("vvl", "🚢 모선별 (CUCC로 묶음)") + sortChip("due", "⏱ 기한순") + "</div>";
 
   if (!shown.length) {
     html += '<div class="hint" style="margin-top:10px;">조건에 맞는 SR이 없어요.</div>';
@@ -799,10 +799,19 @@ function renderBlSrBody() {
       + "</div>" + shown.map(blsrRowHtml).join("") + "</div>";
   } else {
     const groups = {};
-    shown.forEach((r) => { const k = r.vvl || "(모선 없음)"; (groups[k] = groups[k] || []).push(r); });
+    const byVc = true;   // 모선 + CUCC로 묶기 (전송은 보통 모선별 CUCC별로 하니까)
+    const vOf = (r) => r.vvl || "(모선 없음)";
+    shown.forEach((r) => { const k = byVc ? vOf(r) + "||" + (r.cucc || "CUCC 없음") : vOf(r); (groups[k] = groups[k] || []).push(r); });
+    const minDue = (list) => Math.min.apply(null, list.map((r) => (r.dueWall == null ? 1e18 : r.dueWall)));
+    const vesselDue = {};
+    shown.forEach((r) => { const v = vOf(r); vesselDue[v] = Math.min(vesselDue[v] == null ? 1e18 : vesselDue[v], r.dueWall == null ? 1e18 : r.dueWall); });
     const keys = Object.keys(groups).sort((a, b) => {
-      const m = (k) => Math.min.apply(null, groups[k].map((r) => (r.dueWall == null ? 1e18 : r.dueWall)));
-      return m(a) - m(b);
+      if (byVc) {
+        const va = a.split("||")[0], vb = b.split("||")[0];
+        if (va !== vb) return vesselDue[va] - vesselDue[vb] || va.localeCompare(vb);   // 모선은 가장 급한 기한 순
+        return minDue(groups[a]) - minDue(groups[b]) || a.localeCompare(b);              // 같은 모선 안에서는 CUCC별로
+      }
+      return minDue(groups[a]) - minDue(groups[b]);
     });
     keys.forEach((k) => {
       const list = groups[k];
@@ -810,8 +819,8 @@ function renderBlSrBody() {
       list.forEach((r) => r.bls.forEach((b) => { if (!allBls.includes(b.bl)) allBls.push(b.bl); }));
       const closed = !!blsrCollapsed[k];
       const gNew = list.filter((r) => blsrNewSet.has(r.sr)).length;
-      html += '<div class="blsr-group"><div class="blsr-group-head"><button type="button" class="blsr-toggle blsr-gtoggle" data-blsr="gtoggle" data-k="' + blsrEsc(k) + '">' + (closed ? "▸" : "▾") + " 🚢 <b>" + blsrEsc(k) + "</b></button>" + (list[0].vvl ? blsrDepartBadge(list[0].vvl) : "") + " · " + list.length + "건" + (gNew ? ' <span class="blsr-newtxt">🆕 ' + gNew + "</span>" : "")
-        + (allBls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(allBls.join(",")) + '">이 모선 BL ' + allBls.length + "건 복사</button>" : "")
+      html += '<div class="blsr-group"><div class="blsr-group-head"><button type="button" class="blsr-toggle blsr-gtoggle" data-blsr="gtoggle" data-k="' + blsrEsc(k) + '">' + (closed ? "▸" : "▾") + " 🚢 <b>" + blsrEsc(byVc ? k.split("||")[0] : k) + "</b>" + (byVc ? ' <span class="blsr-cucc">' + blsrEsc(k.split("||")[1]) + "</span>" : "") + "</button>" + (list[0].vvl ? blsrDepartBadge(list[0].vvl) : "") + " · " + list.length + "건" + (gNew ? ' <span class="blsr-newtxt">🆕 ' + gNew + "</span>" : "")
+        + (allBls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(allBls.join(",")) + '">' + (byVc ? "이 묶음" : "이 모선") + " BL " + allBls.length + "건 복사</button>" : "")
         + "</div>" + (closed ? "" : list.map(blsrRowHtml).join("")) + "</div>";
     });
   }
