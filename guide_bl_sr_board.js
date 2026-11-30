@@ -72,6 +72,27 @@ let blsrOpen = true;
 let blsrTimer = null;
 let blsrBaseTitle = null;
 
+/* 모선 일정(길라잡이에 저장된 모선 출항일)과 ZRM 모선코드 맞추기. ZRM "NI5-37-S" ↔ 모선 일정 code "NI5" + 항차 "37S" */
+function blsrVesselDeparture(vvl) {
+  if (!vvl || typeof VESSELS === "undefined" || !Array.isArray(VESSELS)) return null;
+  const key = String(vvl).toUpperCase().replace(/[\s-]/g, "");
+  if (!key) return null;
+  const v = VESSELS.find((x) => x.code && x.voyage && (String(x.code) + String(x.voyage)).toUpperCase().replace(/[\s-]/g, "") === key);
+  if (!v) return { found: false };
+  return { found: true, date: v.departureDate || "", name: v.name || "" };
+}
+function blsrDepartText(d) {
+  const m = String(d || "").match(/^(\d{4})-(\d{2})-(\d{2})(?:[T\s](\d{2}:\d{2}))?/);
+  if (!m) return { text: "출항일 미입력", cls: "" };
+  const t = m[2] + "/" + m[3] + (m[4] && m[4] !== "00:00" ? " " + m[4] : "");
+  const today = new Date(); const pad = (n) => String(n).padStart(2, "0");
+  const ymd = today.getFullYear() + "-" + pad(today.getMonth() + 1) + "-" + pad(today.getDate());
+  const day = m[1] + "-" + m[2] + "-" + m[3];
+  if (day < ymd) return { text: "출항 " + t + " (지남)", cls: " past" };
+  if (day === ymd) return { text: "출항 오늘 " + t, cls: " today" };
+  return { text: "출항 " + t, cls: "" };
+}
+
 /* ---------------- 순수 함수 (화면과 상관없는 계산) ---------------- */
 
 function blsrStr(v) { return v == null ? "" : String(v).trim(); }
@@ -182,7 +203,7 @@ function blsrExtractBls(...texts) {
 /* 메일 본문(HTML)을 글자만 남겨요 */
 function blsrHtmlToText(html) {
   let s = String(html || "");
-  s = s.replace(/<(style|script)[\s\S]*?<\/\1>/gi, " ").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|tr|li|h\d)>/gi, "\n");
+  s = s.replace(/<(style|script)[\s\S]*?<\/\1>/gi, " ").replace(/<\/(td|th)>/gi, " ").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|tr|li|h\d)>/gi, "\n");
   try {
     const d = new DOMParser().parseFromString(s, "text/html");
     s = d.body ? d.body.textContent : s;
@@ -193,6 +214,25 @@ function blsrHtmlToText(html) {
 }
 
 /* 메일 본문에서 BL 번호 찾기. 회신이면 "이전 대화 인용" 위쪽에서 먼저 찾고, 거기 없으면 전체에서 찾아요 (전달 메일 대비) */
+/* 본문에서 BL마다 타입 붙이기.
+   - 한 줄에 BL과 타입이 같이 있으면 그 줄의 BL은 그 타입 ("ZIMUSEL… SWB")
+   - "SWB 건" 처럼 타입만 있는 줄 다음에 BL만 있는 줄들이 오면 그 타입으로 봐요 */
+function blsrBlTypeMap(area) {
+  const map = {};
+  let cur = null;
+  area.split(/\n+/).forEach((line) => {
+    if (!line.trim()) return;
+    if (BLSR_TYPE_SKIP.test(line) || BLSR_DEFER_RE.test(line)) { cur = null; return; }
+    const bls = blsrExtractBls(line);
+    const types = BLSR_TYPE_RULES.filter((r) => r.re.test(line)).map((r) => r.type);
+    if (bls.length && types.length === 1) { bls.forEach((b) => { if (!map[b]) map[b] = types[0]; }); }
+    else if (bls.length && !types.length && cur) { bls.forEach((b) => { if (!map[b]) map[b] = cur; }); }
+    else if (!bls.length && types.length) { cur = types.length === 1 ? types[0] : null; }
+    else if (!bls.length && !types.length && line.length > 40) { cur = null; }
+  });
+  return map;
+}
+
 function blsrBodyScan(html) {
   const text = blsrHtmlToText(html).toUpperCase();
   const m = text.match(BLSR_QUOTE_RE);
@@ -212,7 +252,7 @@ function blsrBodyScan(html) {
   const types = BLSR_TYPE_RULES.filter((r) => r.re.test(typeArea)).map((r) => r.type);
   const deferArea = area.split(/[.!?。\n]+/).filter((x) => BLSR_DEFER_RE.test(x)).join("\n");
   const defer = BLSR_TYPE_RULES.filter((r) => r.re.test(deferArea)).map((r) => r.type);
-  return { bls, types, defer };
+  return { bls, types, defer, blTypes: blsrBlTypeMap(area) };
 }
 function blsrBodyBls(html) { return blsrBodyScan(html).bls; }
 
@@ -253,8 +293,9 @@ function blsrBuild(items, payCache) {
     const keys = blsrMatchIssue(it.title);
     const base = blsrExtractBls(it.cons, it.title, it.last);
     const bodyOnly = (it.bodyBls || []).filter((b) => !base.includes(b));
-    const bls = base.map((bl) => ({ bl, src: "title", st: blsrBlStatus(bl, it.cucc, payCache) }))
-      .concat(bodyOnly.map((bl) => ({ bl, src: "body", st: blsrBlStatus(bl, it.cucc, payCache) })));
+    const bt = it.bodyBlTypes || {};
+    const bls = base.map((bl) => ({ bl, src: "title", type: bt[bl] || "", st: blsrBlStatus(bl, it.cucc, payCache) }))
+      .concat(bodyOnly.map((bl) => ({ bl, src: "body", type: bt[bl] || "", st: blsrBlStatus(bl, it.cucc, payCache) })));
     bls.forEach((b) => { (blIndex[b.bl] = blIndex[b.bl] || []).push(it.sr); });
     const t = it.title.toUpperCase();
     return Object.assign({}, it, {
@@ -310,6 +351,7 @@ function blsrApplyBodies() {
     i.bodyBls = c && c.mail === i.mailId ? (c.bls || []) : [];
     i.bodyTypes = c && c.mail === i.mailId ? (c.types || []) : [];
     i.bodyDefer = c && c.mail === i.mailId ? (c.defer || []) : [];
+    i.bodyBlTypes = c && c.mail === i.mailId ? (c.blTypes || {}) : {};
   });
 }
 
@@ -384,7 +426,7 @@ async function blsrCallFlow(body) {
 
 /* 새 메일이 온(마지막 받은 메일이 바뀐) SR의 본문만 요청해서 BL 번호만 기억해요 */
 async function blsrFetchBodies() {
-  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId && blsrBodyCache[i.sr].defer));
+  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId && blsrBodyCache[i.sr].defer && blsrBodyCache[i.sr].blTypes));
   if (!need.length) return;
   const ids = Array.from(new Set(need.map((i) => i.mailId)));
   for (let k = 0; k < ids.length; k += BLSR_MAIL_CHUNK) {
@@ -396,8 +438,8 @@ async function blsrFetchBodies() {
     rows.forEach((r) => { if (r && r.activityid) byId[String(r.activityid).toLowerCase()] = blsrBodyScan(r.description); });
     need.forEach((i) => {
       if (!chunk.includes(i.mailId)) return;
-      const sc = byId[i.mailId] || { bls: [], types: [], defer: [] };
-      blsrBodyCache[i.sr] = { mail: i.mailId, bls: sc.bls, types: sc.types, defer: sc.defer };
+      const sc = byId[i.mailId] || { bls: [], types: [], defer: [], blTypes: {} };
+      blsrBodyCache[i.sr] = { mail: i.mailId, bls: sc.bls, types: sc.types, defer: sc.defer, blTypes: sc.blTypes };
     });
     blsrSaveBodyCache();
     blsrApplyBodies();
@@ -617,6 +659,14 @@ function blsrOnClick(e) {
   }
 }
 
+function blsrDepartBadge(vvl) {
+  const d = blsrVesselDeparture(vvl);
+  if (!d) return "";
+  if (!d.found) return '<span class="blsr-depart none" title="길라잡이 모선 일정에 이 모선이 없어요">🚩 출항일 미등록</span>';
+  const t = blsrDepartText(d.date);
+  return '<span class="blsr-depart' + t.cls + '" title="' + blsrEsc(d.name) + '">🚩 ' + blsrEsc(t.text) + "</span>";
+}
+
 function blsrRowHtml(r) {
   const done = !!blsrDone[r.sr];
   const isNew = blsrNewSet.has(r.sr);
@@ -636,12 +686,16 @@ function blsrRowHtml(r) {
   badges.push('<span class="blsr-badge st-' + r.srStatus + '">' + BLSR_STATUS_LABEL[r.srStatus] + "</span>");
   if (r.paidHint) badges.push('<span class="blsr-badge hint-paid">💬 제목에 입금/이체증</span>');
   if (r.eblHint) badges.push('<span class="blsr-badge hint-ebl">eBL 요청?</span>');
+  const blTypeSet = new Set(r.bls.map((b) => b.type).filter(Boolean));
+  const showBlType = blTypeSet.size >= 2 || (blTypeSet.size === 1 && (r.titleTypes.length + r.bodyTypes.length > 0) && new Set(r.titleTypes.concat(r.bodyTypes)).size >= 2);
+  const typeCounts = showBlType ? Array.from(blTypeSet).map((t) => t + " " + r.bls.filter((b) => b.type === t).length + "건").join(" · ") : "";
   const bls = r.bls.map((b) =>
     '<button type="button" class="blsr-bl st-' + b.st.code + (b.src === "body" ? " from-body" : "") + '" data-blsr="copyBl" data-bl="' + blsrEsc(b.bl) + '" title="'
     + blsrEsc((b.src === "body" ? "메일 본문에서 찾은 BL · " : "") + (b.st.detail ? b.st.detail + " · " : "") + "클릭하면 BL 번호가 복사돼요") + '">'
-    + (b.src === "body" ? "📄 " : "") + BLSR_BL_ICON[b.st.code] + " " + blsrEsc(b.bl) + ' <span class="blsr-bl-st">' + blsrEsc(b.st.text) + "</span></button>").join("");
+    + (b.src === "body" ? "📄 " : "") + BLSR_BL_ICON[b.st.code] + " " + blsrEsc(b.bl) + (showBlType && b.type ? ' <span class="blsr-bl-type">' + blsrEsc(b.type) + "</span>" : "") + ' <span class="blsr-bl-st">' + blsrEsc(b.st.text) + "</span></button>").join("");
   const nTitle = r.bls.filter((b) => b.src === "title").length, nBody = r.bls.length - nTitle;
-  const countNote = nBody ? '<span class="hint" style="margin:0;">제목 ' + nTitle + "건 + 본문 " + nBody + "건</span>" : "";
+  const typeNote = typeCounts ? '<span class="blsr-typecount">' + blsrEsc(typeCounts) + (r.bls.some((b) => !b.type) ? " · 구분 안 된 BL은 메일 확인" : "") + "</span>" : "";
+  const countNote = typeNote + (nBody ? '<span class="hint" style="margin:0;">제목 ' + nTitle + "건 + 본문 " + nBody + "건</span>" : "");
   const related = r.related && r.related.length
     ? '<div class="blsr-related">🔗 같은 BL의 다른 SR: ' + r.related.map(blsrEsc).join(", ") + "</div>" : "";
   const copyAll = r.bls.length > 1
@@ -652,7 +706,7 @@ function blsrRowHtml(r) {
     + '<div class="blsr-line1"><b class="blsr-sr">' + blsrEsc(r.sr) + "</b>"
     + '<span class="blsr-owner">' + blsrEsc(r.owner || "-") + "</span>"
     + '<span class="blsr-due' + (over ? " over" : "") + '">기한 ' + blsrFmtWall(r.dueWall) + (over ? " ⚠️ 지남" : "") + "</span>"
-    + (r.vvl ? '<span class="blsr-vvl">🚢 ' + blsrEsc(r.vvl) + "</span>" : "")
+    + (r.vvl ? '<span class="blsr-vvl">🚢 ' + blsrEsc(r.vvl) + "</span>" + blsrDepartBadge(r.vvl) : "")
     + '<span class="blsr-cucc">' + blsrEsc(r.cucc || "CUCC 없음") + "</span>" + badges.join("") + "</div>"
     + '<div class="blsr-title">' + blsrEsc(r.title) + "</div>"
     + '<div class="blsr-bls">' + (bls || '<span class="hint" style="margin:0;">제목/Consignment/본문에서 BL 번호를 못 찾았어요 → 메일을 직접 확인해주세요</span>') + copyAll + countNote + "</div>"
@@ -748,5 +802,5 @@ function renderBlSrBody() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { blsrParseAoa, blsrMatchIssue, blsrExtractBls, blsrBuild, blsrBlStatus, blsrFmtWall, blsrToWallMs, blsrMapDataverse, blsrBodyBls, blsrBodyScan, blsrHtmlToText, BLSR_ISSUE_RULES };
+  module.exports = { blsrVesselDeparture, blsrDepartText, blsrBlTypeMap, blsrParseAoa, blsrMatchIssue, blsrExtractBls, blsrBuild, blsrBlStatus, blsrFmtWall, blsrToWallMs, blsrMapDataverse, blsrBodyBls, blsrBodyScan, blsrHtmlToText, BLSR_ISSUE_RULES };
 }

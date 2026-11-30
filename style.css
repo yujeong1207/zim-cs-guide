@@ -2576,3 +2576,9 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .blsr-badge.blsr-hold { background: #ffedd5; color: #c2410c; font-weight: 700; }
 .blsr-badge.blsr-defer { background: #f3f4f6; color: #4b5563; }
 .blsr-holdtxt { color: #c2410c; font-weight: 700; }
+.blsr-depart { padding: 1px 6px; border-radius: 6px; background: #ecfeff; color: #0e7490; font-size: 12px; }
+.blsr-depart.today { background: #fef9c3; color: #854d0e; font-weight: 700; }
+.blsr-depart.past { background: #fee2e2; color: #b91c1c; }
+.blsr-depart.none { background: #f3f4f6; color: #6b7280; }
+.blsr-bl-type { display: inline-block; padding: 0 5px; margin-left: 2px; border-radius: 5px; background: #fef3c7; color: #92400e; font-size: 11px; font-weight: 700; }
+.blsr-typecount { font-size: 12px; color: #92400e; margin-left: 6px; }
