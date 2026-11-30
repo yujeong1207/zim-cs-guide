@@ -94,7 +94,6 @@
       <button class="main-tab-btn" data-tab="templates" onclick="switchMainTab('templates')">✉️ 메일 템플릿</button>
       <button class="main-tab-btn" data-tab="ntf" onclick="switchMainTab('ntf')">📨 공문 발송</button>
       <button class="main-tab-btn" data-tab="toneCheck" onclick="switchMainTab('toneCheck')">✍️ 답장 다듬기</button>
-      <button class="main-tab-btn" data-tab="englishMail" onclick="switchMainTab('englishMail')">🌐 영문 메일 작성</button>
     </div>
   </div>
 
@@ -474,11 +473,6 @@
   <div id="toneCheckResult" style="margin-top:14px;"></div>
 </div>
 
-<!-- ===== 🌐 영문 메일 작성 탭 ===== -->
-<div class="tab-page" id="page-englishMail">
-  <div id="englishMailRoot"></div>
-</div>
-
 <!-- ===== 💬 SR 응대 매뉴얼 (수입 CS) 탭 ===== -->
 <div class="tab-page" id="page-srManualImport">
   <div class="hint" style="margin-bottom:10px;">수입 SR 유형별 <b>처리 방법(내부용)</b>과 <b>고객 응대 문구</b>예요. 문구 칸을 클릭하면 내 말투로 바로 고친 뒤 복사할 수 있어요 (저장은 안 돼요). <span class="sr-ph">[대괄호]</span> 부분만 바꿔 쓰시면 되고, 복사할 땐 노란 표시 없이 복사돼요. 원본 문구 자체를 바꾸려면 각 케이스의 "⚙️ 수정"(관리 PIN)에서 고치면 팀 전체에 반영돼요.</div>
@@ -530,13 +524,13 @@
 
 <!-- ===== 🌏 삼국간 탭 ===== -->
 <div class="tab-page" id="page-triangle">
-  <div class="hint" style="margin-bottom:10px;">POP CHARGE / MFST CLOSE / 인보이스 발송요청 / 송금완료 / POL·POD 인폼 진행 상황을 체크하는 표예요. <b>화주별로 먼저 나뉘고</b>, 그 안에서 같은 배끼리 회색 띠로 묶여요. BL 한 건이 한 줄이라 건마다 따로 체크하고, 회색 띠의 칸(예: 2/4)을 누르면 그 배 전체를 한 번에 바꿔요. <b>색이 있는 줄만 할 일</b>이에요 (파랑 = 확인중, 노랑 = 송금 대기). 새 건은 맨 위 <b>＋ 새 건 추가</b>나 화주 띠의 <b>＋</b>로 한 건씩, 여러 건은 <b>📋 엑셀에서 붙여넣어 여러 건 추가</b>로 넣어요. 🔴 <b>실시간 공유돼요</b> — 팀원 누구나 바로 등록·수정할 수 있어요.</div>
+  <div class="hint" style="margin-bottom:10px;">같은 <b>배·화주</b>를 한 줄로 묶어서 POP CHARGE / MFST CLOSE / 인보이스 발송요청 / 송금완료 / POL·POD 인폼 진행 상황을 체크하는 표예요. <b>표의 칸을 눌러 바로 고치고</b>, 새 건은 표 맨 아래 빈 줄에 쓰거나 엑셀로 한 번에 넣어요. 고친 값은 그 줄의 BL 전체에 반영돼요. 🔴 <b>실시간 공유돼요</b> — 팀원 누구나 바로 등록·수정할 수 있어요.</div>
 
   <div id="triangleFreightPanel" style="display:none;"></div>
 
   <div id="triangleMainArea">
     <div style="display:flex;gap:8px;flex-wrap:wrap;">
-      <button class="btn secondary-btn" onclick="toggleTriangleAddPanel()">📂 엑셀 파일 올려서 추가</button>
+      <button class="btn generate-btn" onclick="toggleTriangleAddPanel()">➕ 엑셀로 새 건 추가</button>
       <button class="btn secondary-btn" onclick="loadTriangleTab()">🔄 새로고침</button>
       <button class="btn secondary-btn" onclick="toggleTriangleFreightPanel()">💸 운임지불 메시지</button>
     </div>
@@ -1084,14 +1078,13 @@
 <script src="guide_case_share_import.js"></script>
 <script src="guide_sr_manual_import.js"></script>
 <script src="guide_tone_check.js"></script>
-<script src="guide_english_mail.js"></script>
 <script src="guide_ntf_archive.js"></script>
 <script src="guide_daily_expression.js"></script>
 <script src="guide_cod.js"></script>
 <script src="guide_triangle.js"></script>
-<script src="guide_triangle_xview.js"></script>
 <script src="guide_team_files.js"></script>
 <script src="guide-dest-bl.js"></script>
+<script src="guide_bl_sr_board.js"></script>
 <script src="triangle_freight_msg.js"></script>
 
 </body>

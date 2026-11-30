@@ -1,0 +1,676 @@
+/* =========================================================================
+   📥 B/L 데스크 - 발행 요청 SR 보드
+   ZRM(Dataverse)의 우리 팀 활성 SR을 Power Automate 흐름으로 5분마다 가져와서,
+   제목에 발행 키워드(SWB / SUR / OBL / 서렌더 / 웨이빌 / 발행 …)가 있는 SR만 골라 보여줘요.
+   - BL 번호는 제목 · Consignment · "마지막 받은 메일 본문"에서 찾아요 (ZIMUSEL / GOSUSEL + 숫자 8자리).
+   - BL마다 입금현황 · 신용업체(CUCC) 여부를 같이 보여줘요.
+   - 처음 보는 SR은 NEW 로 표시하고, 위쪽에 "새 SR N건" 알림을 띄워요.
+   - 흐름이 아직 없거나 안 될 때는 ZRM에서 내보낸 엑셀을 올려서도 쓸 수 있어요.
+   - 메일 본문은 이 브라우저 안에서만 읽고 저장하지 않아요. BL 번호만 기억해요.
+   ========================================================================= */
+
+/* ---- 발행 요청으로 볼 제목 키워드 (여기만 고치면 돼요) ----
+   영어 약어(SWB/SUR/OBL)는 앞뒤에 영문자가 붙어 있으면 제외해요 (예: SURCHARGE 는 SUR 로 안 봐요).
+   extra:true 는 말씀하신 키워드 외에 같이 넣어둔 것들이에요. 필요 없으면 지워도 돼요. */
+const BLSR_ISSUE_RULES = [
+  { label: "SWB", re: /(?<![A-Z0-9])SWB(?![A-Z])/ },
+  { label: "SUR", re: /(?<![A-Z0-9])SUR(?![A-Z])/ },
+  { label: "OBL", re: /(?<![A-Z0-9])OBL(?![A-Z])/ },
+  { label: "서렌더", re: /서렌더/ },
+  { label: "웨이빌", re: /웨이빌/ },
+  { label: "발행", re: /발행/ },
+  { label: "WAYBILL", re: /WAY[ -]?BILL|WAY[ -]?B\/?L/, extra: true },
+  { label: "발급", re: /발급/, extra: true },
+  { label: "EBL", re: /(?<![A-Z0-9])E-?BL(?![A-Z])/, extra: true },
+];
+/* 제목에 이런 말이 있으면 "입금 단서"로 표시 */
+const BLSR_PAID_HINT = /이체증|입금|DEPOSIT|PAYMENT/;
+const BLSR_EBL_HINT = /(?<![A-Z0-9])E-?BL(?![A-Z])|E-SEA/;
+/* 우리 BL 번호 형식: ZIMUSEL + 숫자 8자리 / GOSUSEL + 숫자 8자리 */
+const BLSR_BL_RE = /(?:ZIMU|GOSU)SEL\d{8}(?!\d)/g;
+/* 회신 메일에서 "이전 대화 인용"이 시작되는 표시 (그 아래는 예전 요청일 수 있어서 자르고 읽어요) */
+const BLSR_QUOTE_RE = /(^|\n)[ \t>*]*(?:-{2,}\s*(?:ORIGINAL MESSAGE|원본 메시지)|FROM:|보낸 사람:|보낸사람:|발신:|DE:|ON .{0,80} WROTE:)/i;
+
+const BLSR_FLOW_DOC = "srFlow";              // Firestore secrets/srFlow { url, secret } (입금현황과 같은 방식)
+const BLSR_POLL_MS = 5 * 60 * 1000;          // 자동 갱신 간격
+const BLSR_MAIL_CHUNK = 8;                   // 본문은 한 번에 이만큼씩만 요청
+
+const BLSR_DONE_KEY = "blsr_done_v1";        // 완료 체크 (SR 번호만)
+const BLSR_SEEN_KEY = "blsr_seen_v1";        // 이미 본 SR 번호들
+const BLSR_BODY_KEY = "blsr_bodybls_v1";     // 본문에서 찾은 BL 번호 (SR번호 → {mail, bls}) — 본문 자체는 저장 안 함
+const BLSR_SESSION_KEY = "blsr_items_v1";    // 엑셀로 올린 내용 (이 탭이 열려 있는 동안만)
+const BLSR_OWNER_KEY = "blsr_owner_v1";
+
+let blsrItems = [];            // 현재 SR 목록
+let blsrSource = "";           // "flow" | "excel"
+let blsrUpdatedAt = null;
+let blsrOwnerFilter = "";
+let blsrStatusFilter = "all";
+let blsrSort = "due";          // "due" 기한순 | "vvl" 모선별
+let blsrHideDone = true;
+let blsrDone = {};
+let blsrBodyCache = {};
+let blsrNewSet = new Set();
+let blsrFlowCreds = null;
+let blsrBusy = false;
+let blsrTimer = null;
+let blsrBaseTitle = null;
+
+/* ---------------- 순수 함수 (화면과 상관없는 계산) ---------------- */
+
+function blsrStr(v) { return v == null ? "" : String(v).trim(); }
+
+/* 엑셀 날짜(숫자)를 "화면에 적힌 그 시각" 기준 밀리초로 바꿔요 (시간대 변환 없이) */
+function blsrToWallMs(v) {
+  if (v == null || v === "") return null;
+  if (typeof v === "number") return Math.round((v - 25569) * 86400000);
+  if (v instanceof Date) return v.getTime() - v.getTimezoneOffset() * 60000;
+  const t = Date.parse(String(v));
+  if (isNaN(t)) return null;
+  return t - new Date(t).getTimezoneOffset() * 60000;
+}
+
+/* ZRM이 주는 UTC 시각(2026-12-01T02:00:00Z)을 이 컴퓨터의 시간(한국 시간) 기준으로 바꿔요 */
+function blsrIsoToWall(iso) {
+  if (!iso) return null;
+  const t = Date.parse(iso);
+  if (isNaN(t)) return null;
+  return t - new Date(t).getTimezoneOffset() * 60000;
+}
+
+function blsrFmtWall(ms) {
+  if (ms == null) return "-";
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, "0");
+  return p(d.getUTCMonth() + 1) + "/" + p(d.getUTCDate()) + " " + p(d.getUTCHours()) + ":" + p(d.getUTCMinutes());
+}
+
+function blsrNowWall() { return Date.now() - new Date().getTimezoneOffset() * 60000; }
+
+/* 흐름이 돌려준 Dataverse 한 행 → 보드용 SR */
+function blsrMapDataverse(r) {
+  const F = "@OData.Community.Display.V1.FormattedValue";
+  const acc = r.zimcrm_AccountId || null;
+  return {
+    sr: blsrStr(r.ticketnumber),
+    vvl: blsrStr(r.zimcrm_exportvvl),
+    cons: blsrStr(r.zimcrm_consignmentnumber).toUpperCase(),
+    title: blsrStr(r.title),
+    last: "",
+    contact: "",
+    cucc: blsrStr(acc && acc.zimcrm_cucccode).toUpperCase(),
+    owner: blsrStr(r["_ownerid_value" + F]),
+    dueWall: blsrIsoToWall(r.resolveby),
+    createdWall: blsrIsoToWall(r.createdon),
+    status: blsrStr(r["statuscode" + F]),
+    account: blsrStr(r["_zimcrm_accountid_value" + F]),
+    mailId: blsrStr(r._zimcrm_lastincomingemailid_value).toLowerCase(),
+  };
+}
+
+/* ZRM 엑셀(2차원 배열) → SR 목록. ZRM 내보내기 형식이 아니면 null */
+function blsrParseAoa(aoa) {
+  if (!Array.isArray(aoa)) return null;
+  const hi = aoa.findIndex((r) => Array.isArray(r) && r.some((c) => blsrStr(c) === "#SR"));
+  if (hi < 0) return null;
+  const head = aoa[hi].map((c) => blsrStr(c));
+  const find = (name) => head.findIndex((h) => h.toLowerCase() === name.toLowerCase());
+  const findStarts = (name) => head.findIndex((h) => h.toLowerCase().startsWith(name.toLowerCase()));
+  const c = {
+    sr: find("#SR"), vvl: find("1st Export VVL"), cons: find("Consignment Number"), title: find("Title"),
+    last: find("Last Incoming Email"), contact: find("Contact"), cucc: findStarts("CUCC Code"),
+    owner: find("Owner"), due: find("Due Date"), created: find("Created On"), status: find("Status Reason"),
+    account: find("Account"),
+  };
+  if (c.sr < 0 || c.title < 0) return null;
+  const get = (r, i) => (i >= 0 ? r[i] : null);
+  const out = [];
+  for (let i = hi + 1; i < aoa.length; i++) {
+    const r = aoa[i];
+    if (!Array.isArray(r)) continue;
+    const sr = blsrStr(get(r, c.sr));
+    if (!/^SR-/i.test(sr)) continue;
+    out.push({
+      sr,
+      vvl: blsrStr(get(r, c.vvl)),
+      cons: blsrStr(get(r, c.cons)).toUpperCase(),
+      title: blsrStr(get(r, c.title)),
+      last: blsrStr(get(r, c.last)),
+      contact: blsrStr(get(r, c.contact)),
+      cucc: blsrStr(get(r, c.cucc)).toUpperCase(),
+      owner: blsrStr(get(r, c.owner)),
+      dueWall: blsrToWallMs(get(r, c.due)),
+      createdWall: blsrToWallMs(get(r, c.created)),
+      status: blsrStr(get(r, c.status)),
+      account: blsrStr(get(r, c.account)),
+      mailId: "",
+    });
+  }
+  return out;
+}
+
+function blsrMatchIssue(title) {
+  const t = String(title || "").toUpperCase();
+  return BLSR_ISSUE_RULES.filter((r) => r.re.test(t)).map((r) => r.label);
+}
+
+function blsrExtractBls(...texts) {
+  const seen = [];
+  texts.forEach((txt) => {
+    const m = String(txt || "").toUpperCase().match(BLSR_BL_RE) || [];
+    m.forEach((b) => { if (!seen.includes(b)) seen.push(b); });
+  });
+  return seen;
+}
+
+/* 메일 본문(HTML)을 글자만 남겨요 */
+function blsrHtmlToText(html) {
+  let s = String(html || "");
+  s = s.replace(/<(style|script)[\s\S]*?<\/\1>/gi, " ").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|tr|li|h\d)>/gi, "\n");
+  try {
+    const d = new DOMParser().parseFromString(s, "text/html");
+    s = d.body ? d.body.textContent : s;
+  } catch (e) {
+    s = s.replace(/<[^>]+>/g, " ");
+  }
+  return s.replace(/ /g, " ");
+}
+
+/* 메일 본문에서 BL 번호 찾기. 회신이면 "이전 대화 인용" 위쪽에서 먼저 찾고, 거기 없으면 전체에서 찾아요 (전달 메일 대비) */
+function blsrBodyBls(html) {
+  const text = blsrHtmlToText(html).toUpperCase();
+  const m = text.match(BLSR_QUOTE_RE);
+  if (m && m.index > 0) {
+    const head = blsrExtractBls(text.slice(0, m.index));
+    if (head.length) return head;
+  }
+  return blsrExtractBls(text);
+}
+
+function blsrCreditName(cucc) {
+  if (!cucc || typeof CREDIT_COMPANIES === "undefined") return "";
+  const u = cucc.toUpperCase();
+  const c = CREDIT_COMPANIES.find((x) => String(x.cucc || "").toUpperCase() === u);
+  return c ? (c.name || "") : "";
+}
+function blsrIsCredit(cucc) { return !!blsrCreditName(cucc) || (!!cucc && typeof CREDIT_COMPANIES !== "undefined" && CREDIT_COMPANIES.some((c) => String(c.cucc || "").toUpperCase() === cucc.toUpperCase())); }
+
+/* BL 한 건의 상태: paid(입금) / credit(신용) / unpaid(미입금) / unknown(입금현황에 없음) / nodata(데이터 미갱신) */
+function blsrBlStatus(bl, cucc, payCache) {
+  const credit = () => ({ code: "credit", text: "신용 · " + cucc, detail: blsrCreditName(cucc) });
+  if (payCache) {
+    const d = payCache[bl];
+    if (d && String(d.issued || "").toUpperCase() === "O") return { code: "paid", text: "입금 완료" };
+    if (blsrIsCredit(cucc)) return credit();
+    if (d) return { code: "unpaid", text: "입금 대기" };
+    return { code: "unknown", text: "입금현황에 없음" };
+  }
+  if (blsrIsCredit(cucc)) return credit();
+  return { code: "nodata", text: "입금현황 갱신 필요" };
+}
+
+/* SR 한 건의 종합 상태 */
+function blsrSrStatus(bls) {
+  if (!bls.length) return "nobl";
+  if (bls.every((b) => b.st.code === "paid" || b.st.code === "credit")) return "ready";
+  if (bls.some((b) => b.st.code === "nodata")) return "nodata";
+  return "check";
+}
+
+/* 전체 SR → 발행 요청 / 그 외로 나누고 BL 상태까지 붙여요 */
+function blsrBuild(items, payCache) {
+  const blIndex = {};
+  const rows = items.map((it) => {
+    const keys = blsrMatchIssue(it.title);
+    const base = blsrExtractBls(it.cons, it.title, it.last);
+    const bodyOnly = (it.bodyBls || []).filter((b) => !base.includes(b));
+    const bls = base.map((bl) => ({ bl, src: "title", st: blsrBlStatus(bl, it.cucc, payCache) }))
+      .concat(bodyOnly.map((bl) => ({ bl, src: "body", st: blsrBlStatus(bl, it.cucc, payCache) })));
+    bls.forEach((b) => { (blIndex[b.bl] = blIndex[b.bl] || []).push(it.sr); });
+    const t = it.title.toUpperCase();
+    return Object.assign({}, it, {
+      keys, bls,
+      isIssue: keys.length > 0,
+      srStatus: blsrSrStatus(bls),
+      paidHint: BLSR_PAID_HINT.test(t),
+      eblHint: BLSR_EBL_HINT.test(t),
+    });
+  });
+  rows.forEach((r) => {
+    const rel = new Set();
+    r.bls.forEach((b) => (blIndex[b.bl] || []).forEach((sr) => { if (sr !== r.sr) rel.add(sr); }));
+    r.related = Array.from(rel);
+  });
+  const byDue = (a, b) => (a.dueWall == null ? 1e18 : a.dueWall) - (b.dueWall == null ? 1e18 : b.dueWall);
+  return {
+    issue: rows.filter((r) => r.isIssue).sort(byDue),
+    others: rows.filter((r) => !r.isIssue).sort(byDue),
+  };
+}
+
+/* ---------------- 저장소 (브라우저 안에만) ---------------- */
+
+function blsrLoadDone() {
+  try {
+    const d = JSON.parse(localStorage.getItem(BLSR_DONE_KEY) || "{}");
+    const cut = Date.now() - 14 * 86400000;
+    blsrDone = {};
+    Object.keys(d).forEach((k) => { if (d[k] > cut) blsrDone[k] = d[k]; });
+  } catch (e) { blsrDone = {}; }
+}
+function blsrSaveDone() { try { localStorage.setItem(BLSR_DONE_KEY, JSON.stringify(blsrDone)); } catch (e) { /* 무시 */ } }
+
+function blsrLoadBodyCache() {
+  try { blsrBodyCache = JSON.parse(localStorage.getItem(BLSR_BODY_KEY) || "{}") || {}; } catch (e) { blsrBodyCache = {}; }
+}
+function blsrSaveBodyCache() {
+  try {
+    const keep = {};
+    blsrItems.forEach((i) => { if (blsrBodyCache[i.sr]) keep[i.sr] = blsrBodyCache[i.sr]; });
+    blsrBodyCache = keep;
+    localStorage.setItem(BLSR_BODY_KEY, JSON.stringify(keep));
+  } catch (e) { /* 무시 */ }
+}
+function blsrApplyBodies() {
+  blsrItems.forEach((i) => {
+    const c = blsrBodyCache[i.sr];
+    i.bodyBls = c && c.mail === i.mailId ? (c.bls || []) : [];
+  });
+}
+
+function blsrSaveSession() {
+  try { sessionStorage.setItem(BLSR_SESSION_KEY, JSON.stringify({ at: blsrUpdatedAt, items: blsrItems })); } catch (e) { /* 무시 */ }
+}
+function blsrLoadSession() {
+  try {
+    const s = JSON.parse(sessionStorage.getItem(BLSR_SESSION_KEY) || "null");
+    if (s && Array.isArray(s.items)) { blsrItems = s.items; blsrUpdatedAt = s.at || null; blsrSource = "excel"; }
+  } catch (e) { /* 무시 */ }
+}
+
+/* 새 SR 감지: 이전에 본 SR 번호들과 비교해요. 처음 실행할 땐 지금 있는 SR을 전부 "본 것"으로 처리해요. */
+function blsrLoadSeen() {
+  try { return new Set(JSON.parse(localStorage.getItem(BLSR_SEEN_KEY) || "null") || []); } catch (e) { return new Set(); }
+}
+function blsrSaveSeen(set) {
+  try { localStorage.setItem(BLSR_SEEN_KEY, JSON.stringify(Array.from(set).slice(-1500))); } catch (e) { /* 무시 */ }
+}
+function blsrDetectNew(items) {
+  const seen = blsrLoadSeen();
+  const cur = items.map((i) => i.sr);
+  if (seen.size === 0) { blsrSaveSeen(new Set(cur)); blsrNewSet = new Set(); return; }
+  blsrNewSet = new Set(cur.filter((sr) => !seen.has(sr)));
+}
+function blsrAckNew() {
+  const seen = blsrLoadSeen();
+  blsrItems.forEach((i) => seen.add(i.sr));
+  blsrSaveSeen(seen);
+  blsrNewSet = new Set();
+  blsrUpdateTitle();
+}
+function blsrUpdateTitle() {
+  try {
+    if (blsrBaseTitle == null) blsrBaseTitle = document.title.replace(/^\(\d+\)\s*/, "");
+    const n = blsrNewSet.size;
+    document.title = (n ? "(" + n + ") " : "") + blsrBaseTitle;
+  } catch (e) { /* 무시 */ }
+}
+
+/* ---------------- 흐름(Power Automate) 호출 ---------------- */
+
+async function blsrFlowCredsGet() {
+  if (blsrFlowCreds) return blsrFlowCreds;
+  try {
+    await window.fbReady;
+    const doc = await window.fbDb.collection("secrets").doc(BLSR_FLOW_DOC).get();
+    if (!doc.exists) return null;
+    const d = doc.data();
+    if (!d.url || !d.secret) return null;
+    blsrFlowCreds = { url: d.url, secret: d.secret };
+    return blsrFlowCreds;
+  } catch (err) {
+    console.error("SR 흐름 연동 정보 불러오기 실패:", err);
+    return null;
+  }
+}
+
+async function blsrCallFlow(body) {
+  const c = await blsrFlowCredsGet();
+  if (!c) throw new Error("no-creds");
+  const res = await fetch(c.url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(Object.assign({ secret: c.secret }, body)),
+  });
+  if (!res.ok) throw new Error("서버 응답 오류 (" + res.status + ")");
+  const data = await res.json();
+  return Array.isArray(data) ? data : (data && Array.isArray(data.value) ? data.value : []);
+}
+
+/* 새 메일이 온(마지막 받은 메일이 바뀐) SR의 본문만 요청해서 BL 번호만 기억해요 */
+async function blsrFetchBodies() {
+  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId));
+  if (!need.length) return;
+  const ids = Array.from(new Set(need.map((i) => i.mailId)));
+  for (let k = 0; k < ids.length; k += BLSR_MAIL_CHUNK) {
+    const chunk = ids.slice(k, k + BLSR_MAIL_CHUNK);
+    let rows = [];
+    try { rows = await blsrCallFlow({ mode: "mail", ids: chunk }); }
+    catch (err) { console.error("메일 본문 가져오기 실패:", err); break; }
+    const byId = {};
+    rows.forEach((r) => { if (r && r.activityid) byId[String(r.activityid).toLowerCase()] = blsrBodyBls(r.description); });
+    need.forEach((i) => {
+      if (!chunk.includes(i.mailId)) return;
+      blsrBodyCache[i.sr] = { mail: i.mailId, bls: byId[i.mailId] || [] };
+    });
+    blsrSaveBodyCache();
+    blsrApplyBodies();
+    renderBlSrBody();
+  }
+}
+
+async function blsrRefreshFlow() {
+  if (blsrBusy) return;
+  blsrBusy = true;
+  blsrSay("⏳ ZRM에서 가져오는 중...");
+  try {
+    const rows = await blsrCallFlow({ mode: "list" });
+    const items = rows.map(blsrMapDataverse).filter((r) => r.sr);
+    blsrItems = items;
+    blsrSource = "flow";
+    blsrUpdatedAt = Date.now();
+    blsrLoadBodyCache();
+    blsrApplyBodies();
+    blsrDetectNew(items);
+    blsrUpdateTitle();
+    blsrSay("✅ " + items.length + "건을 가져왔어요", "ok");
+    renderBlSrBody();
+    await blsrFetchBodies();
+  } catch (err) {
+    if (err && err.message === "no-creds") {
+      blsrSay("SR 연동 정보(Firestore secrets/srFlow)가 아직 없어요. 지금은 ZRM 엑셀을 올려서 써주세요.");
+    } else {
+      console.error("SR 목록 가져오기 실패:", err);
+      blsrSay("❌ 가져오기 실패: " + ((err && err.message) || err) + " (엑셀로 올려서 쓸 수도 있어요)", "bad");
+    }
+  } finally {
+    blsrBusy = false;
+  }
+}
+
+function blsrStartAuto() {
+  if (blsrTimer) return;
+  blsrTimer = setInterval(() => {
+    if (!document.getElementById("blSrBoardWrap")) { clearInterval(blsrTimer); blsrTimer = null; return; }
+    if (document.hidden) return;
+    blsrRefreshFlow();
+  }, BLSR_POLL_MS);
+}
+
+/* ---------------- 화면 ---------------- */
+
+function blsrEsc(s) { return (typeof escapeHtml === "function") ? escapeHtml(String(s == null ? "" : s)) : String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c])); }
+
+const BLSR_STATUS_LABEL = {
+  ready: "✅ 발행 가능",
+  check: "⏳ 입금 확인 필요",
+  nobl: "❓ BL 번호 없음",
+  nodata: "🔄 입금현황 갱신 필요",
+};
+const BLSR_BL_ICON = { paid: "✅", credit: "🏦", unpaid: "⏳", unknown: "⚠️", nodata: "🔄" };
+
+function renderBlSrBoard() {
+  const wrap = document.getElementById("blSrBoardWrap");
+  if (!wrap) return;
+  blsrLoadDone();
+  blsrLoadBodyCache();
+  try { blsrOwnerFilter = localStorage.getItem(BLSR_OWNER_KEY) || ""; } catch (e) { blsrOwnerFilter = ""; }
+
+  wrap.innerHTML = `
+    <div class="blsr-box">
+      <div class="blsr-head"><b>📥 발행 요청 SR 보드</b>
+        <span class="hint" style="margin:0;">ZRM의 우리 팀 SR을 5분마다 자동으로 가져와서, 제목에 SWB·SUR·OBL·서렌더·웨이빌·발행이 있는 SR만 모아 BL마다 입금/신용 상태를 보여줘요. 메일 본문은 이 화면 안에서만 읽고 저장하지 않아요.</span>
+      </div>
+      <div class="blsr-bar">
+        <button type="button" class="btn generate-btn" data-blsr="refreshFlow">🔄 지금 갱신</button>
+        <button type="button" class="btn secondary-btn" data-blsr="refreshPay">💰 입금현황 갱신</button>
+        <label class="btn secondary-btn blsr-upload">📂 엑셀로 올리기(예비)
+          <input type="file" id="blsrFile" accept=".xlsx,.xls" style="display:none;">
+        </label>
+        <span id="blsrMsg" class="hint" style="margin:0;"></span>
+      </div>
+      <div id="blsrBody"></div>
+    </div>`;
+  blsrBind(wrap);
+
+  if (blsrItems.length) { blsrApplyBodies(); renderBlSrBody(); } else { blsrLoadSession(); renderBlSrBody(); }
+  blsrInitData();
+}
+
+async function blsrInitData() {
+  const c = await blsrFlowCredsGet();
+  if (!c) { blsrSay(blsrItems.length ? "" : "SR 연동 정보가 아직 없어요. 지금은 ZRM 엑셀을 올려서 써주세요."); return; }
+  blsrStartAuto();
+  blsrRefreshFlow();
+}
+
+function blsrBind(wrap) {
+  const file = document.getElementById("blsrFile");
+  if (file) file.addEventListener("change", blsrOnFile);
+  if (wrap.dataset.blsrBound === "1") return;
+  wrap.dataset.blsrBound = "1";
+  wrap.addEventListener("click", blsrOnClick);
+  wrap.addEventListener("change", (e) => {
+    const t = e.target;
+    if (!t || !t.dataset) return;
+    if (t.dataset.blsr === "done") {
+      if (t.checked) blsrDone[t.dataset.sr] = Date.now(); else delete blsrDone[t.dataset.sr];
+      blsrSaveDone(); renderBlSrBody();
+    } else if (t.dataset.blsr === "owner") {
+      blsrOwnerFilter = t.value;
+      try { localStorage.setItem(BLSR_OWNER_KEY, blsrOwnerFilter); } catch (err) { /* 무시 */ }
+      renderBlSrBody();
+    } else if (t.dataset.blsr === "hideDone") {
+      blsrHideDone = !!t.checked; renderBlSrBody();
+    }
+  });
+}
+
+function blsrSay(text, kind) {
+  const el = document.getElementById("blsrMsg");
+  if (!el) return;
+  el.textContent = text || "";
+  el.style.color = kind === "bad" ? "#b91c1c" : kind === "ok" ? "#15803d" : "";
+}
+
+function blsrOnFile(ev) {
+  const f = ev.target.files && ev.target.files[0];
+  if (!f) return;
+  if (typeof XLSX === "undefined") { blsrSay("엑셀 읽기 도구를 불러오지 못했어요. 새로고침 후 다시 해주세요.", "bad"); return; }
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const wb = XLSX.read(new Uint8Array(reader.result), { type: "array" });
+      let parsed = null;
+      for (const name of wb.SheetNames) {
+        const aoa = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: null, raw: true });
+        parsed = blsrParseAoa(aoa);
+        if (parsed && parsed.length) break;
+      }
+      if (!parsed) { blsrSay("ZRM에서 내보낸 SR 목록 파일이 아닌 것 같아요 (#SR, Title 열이 필요해요).", "bad"); return; }
+      blsrItems = parsed;
+      blsrSource = "excel";
+      blsrUpdatedAt = Date.now();
+      blsrNewSet = new Set();
+      blsrUpdateTitle();
+      blsrSaveSession();
+      blsrSay("✅ " + parsed.length + "건 읽었어요", "ok");
+      renderBlSrBody();
+    } catch (err) {
+      console.error("SR 엑셀 읽기 실패:", err);
+      blsrSay("파일을 읽지 못했어요: " + (err.message || err), "bad");
+    } finally {
+      ev.target.value = "";
+    }
+  };
+  reader.onerror = () => blsrSay("파일을 읽을 수 없어요.", "bad");
+  reader.readAsArrayBuffer(f);
+}
+
+async function blsrCopy(text) {
+  try { await navigator.clipboard.writeText(text); return true; }
+  catch (e) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+      document.body.appendChild(ta); ta.select();
+      const ok = document.execCommand("copy");
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e2) { return false; }
+  }
+}
+
+function blsrOnClick(e) {
+  const t = e.target.closest ? e.target.closest("[data-blsr]") : null;
+  if (!t) return;
+  const act = t.dataset.blsr;
+  if (act === "refreshFlow") {
+    blsrRefreshFlow();
+  } else if (act === "refreshPay") {
+    if (typeof refreshPaymentData !== "function") return;
+    blsrSay("⏳ 입금현황 가져오는 중...");
+    Promise.resolve(refreshPaymentData()).then(() => { blsrSay(""); renderBlSrBody(); });
+  } else if (act === "status") {
+    blsrStatusFilter = t.dataset.v; renderBlSrBody();
+  } else if (act === "sort") {
+    blsrSort = t.dataset.v; renderBlSrBody();
+  } else if (act === "ackNew") {
+    blsrAckNew(); renderBlSrBody();
+  } else if (act === "copyBl") {
+    blsrCopy(t.dataset.bl).then((ok) => blsrSay(ok ? "📋 " + t.dataset.bl + " 복사했어요" : "복사에 실패했어요", ok ? "ok" : "bad"));
+  } else if (act === "copyGroup" || act === "copySr") {
+    const list = (t.dataset.bls || "").split(",").filter(Boolean);
+    blsrCopy(list.join("\n")).then((ok) => blsrSay(ok ? "📋 BL " + list.length + "건 복사했어요 (줄바꿈으로 구분)" : "복사에 실패했어요", ok ? "ok" : "bad"));
+  }
+}
+
+function blsrRowHtml(r) {
+  const done = !!blsrDone[r.sr];
+  const isNew = blsrNewSet.has(r.sr);
+  const nowWall = blsrNowWall();
+  const over = r.dueWall != null && r.dueWall < nowWall && !done;
+  const badges = [];
+  if (isNew) badges.push('<span class="blsr-badge is-new-badge">🆕 NEW</span>');
+  badges.push('<span class="blsr-badge st-' + r.srStatus + '">' + BLSR_STATUS_LABEL[r.srStatus] + "</span>");
+  if (r.paidHint) badges.push('<span class="blsr-badge hint-paid">💬 제목에 입금/이체증</span>');
+  if (r.eblHint) badges.push('<span class="blsr-badge hint-ebl">eBL 요청?</span>');
+  const bls = r.bls.map((b) =>
+    '<button type="button" class="blsr-bl st-' + b.st.code + (b.src === "body" ? " from-body" : "") + '" data-blsr="copyBl" data-bl="' + blsrEsc(b.bl) + '" title="'
+    + blsrEsc((b.src === "body" ? "메일 본문에서 찾은 BL · " : "") + (b.st.detail ? b.st.detail + " · " : "") + "클릭하면 BL 번호가 복사돼요") + '">'
+    + (b.src === "body" ? "📄 " : "") + BLSR_BL_ICON[b.st.code] + " " + blsrEsc(b.bl) + ' <span class="blsr-bl-st">' + blsrEsc(b.st.text) + "</span></button>").join("");
+  const nTitle = r.bls.filter((b) => b.src === "title").length, nBody = r.bls.length - nTitle;
+  const countNote = nBody ? '<span class="hint" style="margin:0;">제목 ' + nTitle + "건 + 본문 " + nBody + "건</span>" : "";
+  const related = r.related && r.related.length
+    ? '<div class="blsr-related">🔗 같은 BL의 다른 SR: ' + r.related.map(blsrEsc).join(", ") + "</div>" : "";
+  const copyAll = r.bls.length > 1
+    ? '<button type="button" class="blsr-mini" data-blsr="copySr" data-bls="' + blsrEsc(r.bls.map((b) => b.bl).join(",")) + '">BL ' + r.bls.length + "건 복사</button>" : "";
+  return '<div class="blsr-row' + (done ? " is-done" : "") + (isNew ? " is-new" : "") + '">'
+    + '<input type="checkbox" class="blsr-check" data-blsr="done" data-sr="' + blsrEsc(r.sr) + '"' + (done ? " checked" : "") + ' title="처리 완료 체크">'
+    + '<div class="blsr-main">'
+    + '<div class="blsr-line1"><b class="blsr-sr">' + blsrEsc(r.sr) + "</b>"
+    + '<span class="blsr-owner">' + blsrEsc(r.owner || "-") + "</span>"
+    + '<span class="blsr-due' + (over ? " over" : "") + '">기한 ' + blsrFmtWall(r.dueWall) + (over ? " ⚠️ 지남" : "") + "</span>"
+    + (r.vvl ? '<span class="blsr-vvl">🚢 ' + blsrEsc(r.vvl) + "</span>" : "")
+    + '<span class="blsr-cucc">' + blsrEsc(r.cucc || "CUCC 없음") + "</span>" + badges.join("") + "</div>"
+    + '<div class="blsr-title">' + blsrEsc(r.title) + "</div>"
+    + '<div class="blsr-bls">' + (bls || '<span class="hint" style="margin:0;">제목/Consignment/본문에서 BL 번호를 못 찾았어요 → 메일을 직접 확인해주세요</span>') + copyAll + countNote + "</div>"
+    + related + "</div></div>";
+}
+
+function renderBlSrBody() {
+  const body = document.getElementById("blsrBody");
+  if (!body) return;
+  if (!blsrItems.length) {
+    body.innerHTML = '<div class="hint" style="margin-top:10px;">아직 불러온 SR이 없어요. "🔄 지금 갱신"을 눌러보거나, ZRM "CS TEAM ASSIGNED SR" 뷰를 Excel로 내보낸 파일을 올려주세요.</div>';
+    return;
+  }
+  const payCache = (typeof paymentDataCache !== "undefined") ? paymentDataCache : null;
+  const all = blsrBuild(blsrItems, payCache);
+  const owners = Array.from(new Set(blsrItems.map((r) => r.owner).filter(Boolean))).sort();
+  const ownerOk = (r) => !blsrOwnerFilter || r.owner === blsrOwnerFilter;
+
+  const issue = all.issue.filter(ownerOk);
+  const others = all.others.filter(ownerOk);
+  const cnt = { ready: 0, check: 0, nobl: 0, nodata: 0 };
+  issue.forEach((r) => { if (!blsrDone[r.sr]) cnt[r.srStatus]++; });
+  const doneN = issue.filter((r) => blsrDone[r.sr]).length;
+  const newIssueN = issue.filter((r) => blsrNewSet.has(r.sr)).length;
+
+  let shown = issue;
+  if (blsrHideDone) shown = shown.filter((r) => !blsrDone[r.sr]);
+  if (blsrStatusFilter !== "all") shown = shown.filter((r) => r.srStatus === blsrStatusFilter);
+
+  const chip = (v, label) => '<button type="button" class="blsr-chip' + (blsrStatusFilter === v ? " on" : "") + '" data-blsr="status" data-v="' + v + '">' + label + "</button>";
+  const sortChip = (v, label) => '<button type="button" class="blsr-chip' + (blsrSort === v ? " on" : "") + '" data-blsr="sort" data-v="' + v + '">' + label + "</button>";
+  const payNote = payCache ? "" : '<div class="blsr-warn">⚠️ 입금현황 데이터가 아직 없어요. 위의 "💰 입금현황 갱신"을 먼저 눌러주세요 (신용업체는 갱신 없이도 표시돼요).</div>';
+  const when = blsrUpdatedAt ? new Date(blsrUpdatedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
+  const srcNote = blsrSource === "flow" ? "마지막 갱신 " + when + " · 5분마다 자동 갱신" : blsrSource === "excel" ? "엑셀 올린 시각 " + when + " (자동 갱신 아님)" : "";
+
+  let html = payNote;
+  if (blsrNewSet.size) {
+    html += '<div class="blsr-new">🆕 <b>새 SR ' + blsrNewSet.size + "건</b>" + (newIssueN ? " (발행 요청 " + newIssueN + "건)" : "")
+      + ' <button type="button" class="blsr-mini" data-blsr="ackNew">확인했어요</button></div>';
+  }
+  html += '<div class="blsr-summary">총 ' + blsrItems.length + "건 중 <b>발행 요청 " + issue.length + "건</b>"
+    + (srcNote ? ' <span class="hint" style="margin:0;">(' + blsrEsc(srcNote) + ")</span>" : "") + "</div>"
+    + '<div class="blsr-filters">'
+    + '<label>담당자 <select data-blsr="owner"><option value="">전체</option>'
+    + owners.map((o) => '<option value="' + blsrEsc(o) + '"' + (o === blsrOwnerFilter ? " selected" : "") + ">" + blsrEsc(o) + "</option>").join("")
+    + "</select></label>"
+    + chip("all", "전체 " + (issue.length - doneN))
+    + chip("ready", "✅ 발행 가능 " + cnt.ready)
+    + chip("check", "⏳ 입금 확인 필요 " + cnt.check)
+    + chip("nobl", "❓ BL 번호 없음 " + cnt.nobl)
+    + (cnt.nodata ? chip("nodata", "🔄 갱신 필요 " + cnt.nodata) : "")
+    + '<label class="blsr-hide"><input type="checkbox" data-blsr="hideDone"' + (blsrHideDone ? " checked" : "") + "> 완료 숨기기 (" + doneN + "건)</label>"
+    + "</div>"
+    + '<div class="blsr-filters">정렬 ' + sortChip("due", "⏱ 기한순") + sortChip("vvl", "🚢 모선별") + "</div>";
+
+  if (!shown.length) {
+    html += '<div class="hint" style="margin-top:10px;">조건에 맞는 SR이 없어요.</div>';
+  } else if (blsrSort === "due") {
+    const allBls = [];
+    shown.forEach((r) => r.bls.forEach((b) => { if (!allBls.includes(b.bl)) allBls.push(b.bl); }));
+    html += '<div class="blsr-group"><div class="blsr-group-head">⏱ <b>기한 빠른 순</b> · ' + shown.length + "건"
+      + (allBls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(allBls.join(",")) + '">BL ' + allBls.length + "건 복사</button>" : "")
+      + "</div>" + shown.map(blsrRowHtml).join("") + "</div>";
+  } else {
+    const groups = {};
+    shown.forEach((r) => { const k = r.vvl || "(모선 없음)"; (groups[k] = groups[k] || []).push(r); });
+    const keys = Object.keys(groups).sort((a, b) => {
+      const m = (k) => Math.min.apply(null, groups[k].map((r) => (r.dueWall == null ? 1e18 : r.dueWall)));
+      return m(a) - m(b);
+    });
+    keys.forEach((k) => {
+      const list = groups[k];
+      const allBls = [];
+      list.forEach((r) => r.bls.forEach((b) => { if (!allBls.includes(b.bl)) allBls.push(b.bl); }));
+      html += '<div class="blsr-group"><div class="blsr-group-head">🚢 <b>' + blsrEsc(k) + "</b> · " + list.length + "건"
+        + (allBls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(allBls.join(",")) + '">이 모선 BL ' + allBls.length + "건 복사</button>" : "")
+        + "</div>" + list.map(blsrRowHtml).join("") + "</div>";
+    });
+  }
+
+  if (others.length) {
+    html += '<details class="blsr-others"><summary>발행 키워드가 없는 SR ' + others.length + "건 (놓친 게 없는지 확인용)</summary>"
+      + others.map((r) => '<div class="blsr-other"><b>' + blsrEsc(r.sr) + "</b> · " + blsrEsc(r.owner || "-") + (blsrNewSet.has(r.sr) ? " · 🆕" : "") + " · " + blsrEsc(r.title)
+        + (r.related && r.related.length ? ' <span class="blsr-related">🔗 ' + r.related.map(blsrEsc).join(", ") + "</span>" : "") + "</div>").join("")
+      + "</details>";
+  }
+  body.innerHTML = html;
+}
+
+if (typeof module !== "undefined" && module.exports) {
+  module.exports = { blsrParseAoa, blsrMatchIssue, blsrExtractBls, blsrBuild, blsrBlStatus, blsrFmtWall, blsrToWallMs, blsrMapDataverse, blsrBodyBls, blsrHtmlToText, BLSR_ISSUE_RULES };
+}
