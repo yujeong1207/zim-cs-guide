@@ -1668,6 +1668,7 @@ function loadBlDeskTab() {
   `;
 
   loadDeskMemo("blDeskMemo");
+  if (typeof renderBlSrBoard === "function") renderBlSrBoard();
 
   // 모선 일정 탭을 따로 안 열어봐도 데스크에서 바로 검색되게, 여기서도 실시간 구독을 시작함
   loadVesselTab();
