@@ -69,6 +69,9 @@ let blsrNewSet = new Set();
 let blsrFlowCreds = null;
 let blsrBusy = false;
 let blsrOpen = true;
+const BLSR_VIEW_KEY = "blsr_view_v1";
+let blsrView = "compact";      // "compact" 간단히 | "full" 자세히
+let blsrExpanded = {};         // 간단히 보기에서 BL을 펼쳐둔 SR
 let blsrCollapsed = {};        // 모선별 보기에서 접어둔 모선 (이 탭이 열려 있는 동안만 기억)
 let blsrTimer = null;
 let blsrBaseTitle = null;
@@ -259,14 +262,22 @@ function blsrCreditName(cucc) {
 }
 function blsrIsCredit(cucc) { return !!blsrCreditName(cucc) || (!!cucc && typeof CREDIT_COMPANIES !== "undefined" && CREDIT_COMPANIES.some((c) => String(c.cucc || "").toUpperCase() === cucc.toUpperCase())); }
 
+/* 입금일 표시용: 2026-12-03 / 2026/12/03 / 2026.12.03 → 12/03, 그 외 형식은 그대로 */
+function blsrShortDate(v) {
+  const t = String(v == null ? "" : v).trim();
+  if (!t) return "";
+  const m = t.match(/^(\d{4})[-/.]\s*(\d{1,2})[-/.]\s*(\d{1,2})/);
+  return m ? String(m[2]).padStart(2, "0") + "/" + String(m[3]).padStart(2, "0") : t;
+}
+
 /* BL 한 건의 상태: paid(입금) / credit(신용) / unpaid(미입금) / unknown(입금현황에 없음) / nodata(데이터 미갱신) */
 function blsrBlStatus(bl, cucc, payCache) {
   const credit = () => ({ code: "credit", text: "신용 · " + cucc, detail: blsrCreditName(cucc) });
   if (payCache) {
     const d = payCache[bl];
-    if (d && String(d.issued || "").toUpperCase() === "O") return { code: "paid", text: "입금 완료" };
+    if (d && String(d.issued || "").toUpperCase() === "O") return { code: "paid", dep: String(d.depositDate || "").trim(), text: "입금 완료" + (d.depositDate ? " " + blsrShortDate(d.depositDate) : "") };
     if (blsrIsCredit(cucc)) return credit();
-    if (d) return { code: "unpaid", text: "입금 대기" };
+    if (d) return { code: "unpaid", dep: String(d.depositDate || "").trim(), text: "입금 대기" + (d.depositDate ? " (입금일 " + blsrShortDate(d.depositDate) + ")" : "") };
     return { code: "unknown", text: "입금현황에 없음" };
   }
   if (blsrIsCredit(cucc)) return credit();
@@ -518,6 +529,7 @@ function renderBlSrBoard() {
       </div>
     </div>`;
   try { blsrOpen = localStorage.getItem(BLSR_OPEN_KEY) !== "0"; } catch (e) { blsrOpen = true; }
+  try { blsrView = localStorage.getItem(BLSR_VIEW_KEY) === "full" ? "full" : "compact"; } catch (e) { blsrView = "compact"; }
   blsrApplyOpen();
   blsrBind(wrap);
 
@@ -644,6 +656,14 @@ function blsrOnClick(e) {
     blsrStatusFilter = t.dataset.v; renderBlSrBody();
   } else if (act === "sort") {
     blsrSort = t.dataset.v; renderBlSrBody();
+  } else if (act === "view") {
+    blsrView = t.dataset.v === "full" ? "full" : "compact";
+    try { localStorage.setItem(BLSR_VIEW_KEY, blsrView); } catch (err) { /* 무시 */ }
+    renderBlSrBody();
+  } else if (act === "expand") {
+    const k = t.dataset.sr;
+    if (blsrExpanded[k]) delete blsrExpanded[k]; else blsrExpanded[k] = true;
+    renderBlSrBody();
   } else if (act === "gtoggle") {
     const k = t.dataset.k;
     if (blsrCollapsed[k]) delete blsrCollapsed[k]; else blsrCollapsed[k] = true;
@@ -667,6 +687,85 @@ function blsrDepartBadge(vvl) {
   const t = blsrDepartText(d.date);
   return '<span class="blsr-depart' + t.cls + '" title="' + blsrEsc(d.name) + '">🚩 ' + blsrEsc(t.text) + "</span>";
 }
+
+/* BL 칩 묶음 (자세히 보기 · 간단히 보기에서 펼쳤을 때 같이 써요) */
+function blsrBlsBlock(r) {
+  const blTypeSet = new Set(r.bls.map((b) => b.type).filter(Boolean));
+  const showBlType = blTypeSet.size >= 2 || (blTypeSet.size === 1 && (r.titleTypes.length + r.bodyTypes.length > 0) && new Set(r.titleTypes.concat(r.bodyTypes)).size >= 2);
+  const typeCounts = showBlType ? Array.from(blTypeSet).map((t) => t + " " + r.bls.filter((b) => b.type === t).length + "건").join(" · ") : "";
+  const bls = r.bls.map((b) =>
+    '<button type="button" class="blsr-bl st-' + b.st.code + (b.src === "body" ? " from-body" : "") + '" data-blsr="copyBl" data-bl="' + blsrEsc(b.bl) + '" title="'
+    + blsrEsc((b.src === "body" ? "메일 본문에서 찾은 BL · " : "") + (b.st.detail ? b.st.detail + " · " : "") + "클릭하면 BL 번호가 복사돼요") + '">'
+    + (b.src === "body" ? "📄 " : "") + BLSR_BL_ICON[b.st.code] + " " + blsrEsc(b.bl) + (showBlType && b.type ? ' <span class="blsr-bl-type">' + blsrEsc(b.type) + "</span>" : "") + ' <span class="blsr-bl-st">' + blsrEsc(b.st.text) + "</span></button>").join("");
+  const nTitle = r.bls.filter((b) => b.src === "title").length, nBody = r.bls.length - nTitle;
+  const typeNote = typeCounts ? '<span class="blsr-typecount">' + blsrEsc(typeCounts) + (r.bls.some((b) => !b.type) ? " · 구분 안 된 BL은 메일 확인" : "") + "</span>" : "";
+  const countNote = typeNote + (nBody ? '<span class="hint" style="margin:0;">제목 ' + nTitle + "건 + 본문 " + nBody + "건</span>" : "");
+  const copyAll = r.bls.length > 1
+    ? '<button type="button" class="blsr-mini" data-blsr="copySr" data-bls="' + blsrEsc(r.bls.map((b) => b.bl).join(",")) + '">BL ' + r.bls.length + "건 복사</button>" : "";
+  return '<div class="blsr-bls">' + (bls || '<span class="hint" style="margin:0;">제목/Consignment/본문에서 BL 번호를 못 찾았어요 → 메일을 직접 확인해주세요</span>') + copyAll + countNote + "</div>";
+}
+
+/* 입금일 요약: 한 건이면 "입금 12/02", 여러 건이면 "입금 12/01~12/02", 일부만 입금이면 "(2/3건)" */
+function blsrDepKey(v) {
+  const m = String(v || "").match(/^(\d{4})[-/.]\s*(\d{1,2})[-/.]\s*(\d{1,2})/);
+  return m ? Number(m[1]) * 10000 + Number(m[2]) * 100 + Number(m[3]) : null;
+}
+function blsrDepositSummary(bls) {
+  if (!bls.length) return "";
+  const pay = bls.filter((b) => b.st.code !== "credit");
+  if (!pay.length) return "신용";
+  const deps = pay.filter((b) => b.st.dep);
+  if (!deps.length) return "";
+  const withKey = deps.filter((b) => blsrDepKey(b.st.dep) != null).sort((a, b) => blsrDepKey(a.st.dep) - blsrDepKey(b.st.dep));
+  let t;
+  if (withKey.length === deps.length) {
+    const lo = blsrShortDate(withKey[0].st.dep), hi = blsrShortDate(withKey[withKey.length - 1].st.dep);
+    t = lo === hi ? lo : lo + "~" + hi;
+  } else {
+    t = blsrShortDate(deps[0].st.dep);
+  }
+  return "입금 " + t + (deps.length < pay.length ? " (" + deps.length + "/" + pay.length + "건)" : "");
+}
+
+/* 간단히 보기: 한 줄 + 제목 한 줄. 문제 있는 SR만 색으로 눈에 띄게 */
+function blsrRowCompact(r) {
+  const done = !!blsrDone[r.sr];
+  const isNew = blsrNewSet.has(r.sr);
+  const over = r.dueWall != null && r.dueWall < blsrNowWall() && !done;
+  const mismatch = r.titleTypes.length && r.bodyTypes.length && !r.bodyTypes.some((t) => r.titleTypes.includes(t));
+  const tone = (r.holdNeeded || mismatch) ? " tone-danger" : (r.srStatus !== "ready" ? " tone-warn" : "");
+  const tags = [];
+  if (isNew) tags.push('<span class="blsr-ctag is-new">NEW</span>');
+  const blTypeSet = new Set(r.bls.map((b) => b.type).filter(Boolean));
+  const types = Array.from(new Set(r.titleTypes.concat(r.bodyTypes)));
+  const showCount = blTypeSet.size >= 2;
+  types.forEach((t) => tags.push('<span class="blsr-ctag type">' + blsrEsc(t) + (showCount ? " " + r.bls.filter((b) => b.type === t).length : "") + "</span>"));
+  r.deferTypes.filter((t) => t !== "SWB").forEach((t) => tags.push('<span class="blsr-ctag">' + blsrEsc(t) + " 추후</span>"));
+  if (r.eblHint) tags.push('<span class="blsr-ctag">eBL?</span>');
+  if (r.paidHint) tags.push('<span class="blsr-ctag">입금/이체증</span>');
+  let stat;
+  if (r.holdNeeded) stat = '<span class="blsr-cpill danger">SWB 홀딩 불가 안내</span>';
+  else if (mismatch) stat = '<span class="blsr-cpill danger">타입 불일치</span>';
+  else if (r.srStatus === "ready") stat = '<span class="blsr-cok">발행 가능</span>';
+  else if (r.srStatus === "check") stat = '<span class="blsr-cpill warn">입금 확인 필요</span>';
+  else if (r.srStatus === "nobl") stat = '<span class="blsr-cpill warn">BL 번호 없음</span>';
+  else stat = '<span class="blsr-cpill warn">입금현황 갱신 필요</span>';
+  const dep = blsrDepositSummary(r.bls);
+  const open = !!blsrExpanded[r.sr];
+  const first = (r.owner || "-").split(" ")[0];
+  const pre = blsrSort === "due" ? [r.vvl, r.cucc].filter(Boolean).map(blsrEsc).join(" · ") + (r.vvl || r.cucc ? " · " : "") : "";
+  return '<div class="blsr-crow' + tone + (done ? " is-done" : "") + (isNew ? " is-new" : "") + '" id="blsr-row-' + blsrEsc(r.sr) + '">'
+    + '<div class="blsr-cl1"><input type="checkbox" class="blsr-check" data-blsr="done" data-sr="' + blsrEsc(r.sr) + '"' + (done ? " checked" : "") + ' title="처리 완료 체크">'
+    + '<b class="blsr-sr">' + blsrEsc(r.sr) + '</b><span class="blsr-cown">' + blsrEsc(first) + "</span>"
+    + '<span class="blsr-cdue' + (over ? " over" : "") + '">' + blsrFmtWall(r.dueWall) + "</span>"
+    + tags.join("") + stat
+    + (dep ? '<span class="blsr-cdep">' + blsrEsc(dep) + "</span>" : "")
+    + '<button type="button" class="blsr-bltoggle" data-blsr="expand" data-sr="' + blsrEsc(r.sr) + '">BL ' + r.bls.length + "건 " + (open ? "▴" : "▾") + "</button></div>"
+    + '<div class="blsr-csub">' + pre + blsrEsc(r.title) + "</div>"
+    + (open ? '<div class="blsr-cbls">' + blsrBlsBlock(r) + (r.related && r.related.length ? '<div class="blsr-related">같은 BL의 다른 SR: ' + r.related.map(blsrEsc).join(", ") + "</div>" : "") + "</div>" : "")
+    + "</div>";
+}
+function blsrRow(r) { return blsrView === "full" ? blsrRowHtml(r) : blsrRowCompact(r); }
 
 /* 새 SR 번호를 누르면 그 줄로 이동 (접힌 모선이면 펼치고, "그 외" 목록이면 그걸 열어요) */
 function blsrGoto(sr) {
@@ -699,7 +798,7 @@ function blsrRowsByCucc(list) {
       out += '<div class="blsr-cucc-head"><span class="blsr-cucc">' + blsrEsc(r.cucc || "CUCC 없음") + "</span> · " + counts[k] + "건"
         + (bls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(bls.join(",")) + '">BL ' + bls.length + "건 복사</button>" : "") + "</div>";
     }
-    out += blsrRowHtml(r);
+    out += blsrRow(r);
   });
   return out;
 }
@@ -723,20 +822,9 @@ function blsrRowHtml(r) {
   badges.push('<span class="blsr-badge st-' + r.srStatus + '">' + BLSR_STATUS_LABEL[r.srStatus] + "</span>");
   if (r.paidHint) badges.push('<span class="blsr-badge hint-paid">💬 제목에 입금/이체증</span>');
   if (r.eblHint) badges.push('<span class="blsr-badge hint-ebl">eBL 요청?</span>');
-  const blTypeSet = new Set(r.bls.map((b) => b.type).filter(Boolean));
-  const showBlType = blTypeSet.size >= 2 || (blTypeSet.size === 1 && (r.titleTypes.length + r.bodyTypes.length > 0) && new Set(r.titleTypes.concat(r.bodyTypes)).size >= 2);
-  const typeCounts = showBlType ? Array.from(blTypeSet).map((t) => t + " " + r.bls.filter((b) => b.type === t).length + "건").join(" · ") : "";
-  const bls = r.bls.map((b) =>
-    '<button type="button" class="blsr-bl st-' + b.st.code + (b.src === "body" ? " from-body" : "") + '" data-blsr="copyBl" data-bl="' + blsrEsc(b.bl) + '" title="'
-    + blsrEsc((b.src === "body" ? "메일 본문에서 찾은 BL · " : "") + (b.st.detail ? b.st.detail + " · " : "") + "클릭하면 BL 번호가 복사돼요") + '">'
-    + (b.src === "body" ? "📄 " : "") + BLSR_BL_ICON[b.st.code] + " " + blsrEsc(b.bl) + (showBlType && b.type ? ' <span class="blsr-bl-type">' + blsrEsc(b.type) + "</span>" : "") + ' <span class="blsr-bl-st">' + blsrEsc(b.st.text) + "</span></button>").join("");
-  const nTitle = r.bls.filter((b) => b.src === "title").length, nBody = r.bls.length - nTitle;
-  const typeNote = typeCounts ? '<span class="blsr-typecount">' + blsrEsc(typeCounts) + (r.bls.some((b) => !b.type) ? " · 구분 안 된 BL은 메일 확인" : "") + "</span>" : "";
-  const countNote = typeNote + (nBody ? '<span class="hint" style="margin:0;">제목 ' + nTitle + "건 + 본문 " + nBody + "건</span>" : "");
+  const blsBlock = blsrBlsBlock(r);
   const related = r.related && r.related.length
     ? '<div class="blsr-related">🔗 같은 BL의 다른 SR: ' + r.related.map(blsrEsc).join(", ") + "</div>" : "";
-  const copyAll = r.bls.length > 1
-    ? '<button type="button" class="blsr-mini" data-blsr="copySr" data-bls="' + blsrEsc(r.bls.map((b) => b.bl).join(",")) + '">BL ' + r.bls.length + "건 복사</button>" : "";
   return '<div class="blsr-row' + (done ? " is-done" : "") + (isNew ? " is-new" : "") + '" id="blsr-row-' + blsrEsc(r.sr) + '">'
     + '<input type="checkbox" class="blsr-check" data-blsr="done" data-sr="' + blsrEsc(r.sr) + '"' + (done ? " checked" : "") + ' title="처리 완료 체크">'
     + '<div class="blsr-main">'
@@ -746,7 +834,7 @@ function blsrRowHtml(r) {
     + (r.vvl ? '<span class="blsr-vvl">🚢 ' + blsrEsc(r.vvl) + "</span>" + (blsrSort === "due" ? blsrDepartBadge(r.vvl) : "") : "")
     + '<span class="blsr-cucc">' + blsrEsc(r.cucc || "CUCC 없음") + "</span>" + badges.join("") + "</div>"
     + '<div class="blsr-title">' + blsrEsc(r.title) + "</div>"
-    + '<div class="blsr-bls">' + (bls || '<span class="hint" style="margin:0;">제목/Consignment/본문에서 BL 번호를 못 찾았어요 → 메일을 직접 확인해주세요</span>') + copyAll + countNote + "</div>"
+    + blsBlock
     + related + "</div></div>";
 }
 
@@ -808,7 +896,9 @@ function renderBlSrBody() {
     + (cnt.nodata ? chip("nodata", "🔄 갱신 필요 " + cnt.nodata) : "")
     + '<label class="blsr-hide"><input type="checkbox" data-blsr="hideDone"' + (blsrHideDone ? " checked" : "") + "> 완료 숨기기 (" + doneN + "건)</label>"
     + "</div>"
-    + '<div class="blsr-filters">정렬 ' + sortChip("vvl", "🚢 모선별 (안에서 CUCC순)") + sortChip("due", "⏱ 기한순") + "</div>";
+    + '<div class="blsr-filters">정렬 ' + sortChip("vvl", "🚢 모선별 (안에서 CUCC순)") + sortChip("due", "⏱ 기한순") + ' <span style="margin-left:10px;">보기</span> '
+    + '<button type="button" class="blsr-chip' + (blsrView === "compact" ? " on" : "") + '" data-blsr="view" data-v="compact">간단히</button>'
+    + '<button type="button" class="blsr-chip' + (blsrView === "full" ? " on" : "") + '" data-blsr="view" data-v="full">자세히</button></div>';
 
   if (!shown.length) {
     html += '<div class="hint" style="margin-top:10px;">조건에 맞는 SR이 없어요.</div>';
@@ -817,7 +907,7 @@ function renderBlSrBody() {
     shown.forEach((r) => r.bls.forEach((b) => { if (!allBls.includes(b.bl)) allBls.push(b.bl); }));
     html += '<div class="blsr-group"><div class="blsr-group-head">⏱ <b>기한 빠른 순</b> · ' + shown.length + "건"
       + (allBls.length ? ' <button type="button" class="blsr-mini" data-blsr="copyGroup" data-bls="' + blsrEsc(allBls.join(",")) + '">BL ' + allBls.length + "건 복사</button>" : "")
-      + "</div>" + shown.map(blsrRowHtml).join("") + "</div>";
+      + "</div>" + shown.map(blsrRow).join("") + "</div>";
   } else {
     const groups = {};
     const byVc = false;   // 큰 묶음은 모선 하나. CUCC는 그 안에서 이어서 정렬해요   // 모선 + CUCC로 묶기 (전송은 보통 모선별 CUCC별로 하니까)
@@ -856,5 +946,5 @@ function renderBlSrBody() {
 }
 
 if (typeof module !== "undefined" && module.exports) {
-  module.exports = { blsrVesselDeparture, blsrDepartText, blsrBlTypeMap, blsrParseAoa, blsrMatchIssue, blsrExtractBls, blsrBuild, blsrBlStatus, blsrFmtWall, blsrToWallMs, blsrMapDataverse, blsrBodyBls, blsrBodyScan, blsrHtmlToText, BLSR_ISSUE_RULES };
+  module.exports = { blsrDepositSummary, blsrVesselDeparture, blsrDepartText, blsrBlTypeMap, blsrParseAoa, blsrMatchIssue, blsrExtractBls, blsrBuild, blsrBlStatus, blsrFmtWall, blsrToWallMs, blsrMapDataverse, blsrBodyBls, blsrBodyScan, blsrHtmlToText, BLSR_ISSUE_RULES };
 }
