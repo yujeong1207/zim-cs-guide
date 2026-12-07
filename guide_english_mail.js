@@ -222,6 +222,11 @@ function emRenderResult(d) {
   } else {
     h += '<div style="margin-bottom:10px;font-size:12.5px;color:#059669;">✅ BL#·항차·날짜·포트코드가 입력과 일치해요</div>';
   }
+  if (d.understood && d.understood.length) {
+    h += '<div style="margin-bottom:10px;padding:10px 14px;border-radius:10px;background:#ecfdf5;border:1px solid #a7f3d0;font-size:13px;line-height:1.8;">'
+      + '<b>🔎 영어로는 이렇게 전달돼요</b> <span style="color:#6b7280;">(원하신 뜻과 같은지 확인해주세요)</span><br>'
+      + d.understood.map(emEsc).join("<br>") + "</div>";
+  }
   if (d.missing && d.missing.length) {
     h += '<div style="margin-bottom:10px;padding:10px 14px;border-radius:10px;background:#eef2ff;border:1px solid #c7d2fe;font-size:13px;line-height:1.7;">'
       + '<b>💡 빠진 정보</b><br>' + d.missing.map(emEsc).join("<br>") + "</div>";
