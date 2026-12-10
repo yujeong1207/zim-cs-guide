@@ -1089,6 +1089,7 @@ function switchExcelMode(mode) {
   crossCheckState = freshCrossCheckState();
   if (typeof resetBlListState === "function") resetBlListState(); // bl_list_tool.js
   if (typeof resetAnEmailState === "function") resetAnEmailState(); // an_email_tool.js
+  if (typeof resetIdlingState === "function") resetIdlingState(); // idling_tool.js
   renderExcelTool();
 }
 
@@ -1124,6 +1125,13 @@ function renderExcelTool() {
     // an_email_tool.js (새 파일)에 렌더링을 위임
     body.innerHTML = buildAnEmailHtml();
     attachAnEmailHandlers();
+    return;
+  }
+
+  if (excelMode === "idling") {
+    // idling_tool.js (아이들링 컨테이너 보고)에 렌더링을 위임
+    body.innerHTML = buildIdlingHtml();
+    attachIdlingHandlers();
     return;
   }
 
