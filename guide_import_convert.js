@@ -972,38 +972,63 @@ function podAliasDisplay(pod) {
   return aliases.length > 1 ? aliases.join("/") : pod;
 }
 
+/* 헤더 비교용 정규화: 대소문자·띄어쓰기·줄바꿈·점 같은 기호 차이는 무시 ("Container No." = "container no" = "ContainerNo") */
+function normHeader(h) {
+  return String(h == null ? "" : h).toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+// 후보 이름 목록(문자열 또는 배열) 중 하나와 일치하는 첫 번째 컬럼 위치
+function findHeaderIdx(headers, names, fromEnd) {
+  const wanted = (Array.isArray(names) ? names : [names]).map(normHeader);
+  const normed = headers.map(normHeader);
+  if (fromEnd) {
+    for (let i = normed.length - 1; i >= 0; i--) if (wanted.includes(normed[i])) return i;
+    return -1;
+  }
+  return normed.findIndex((h) => wanted.includes(h));
+}
+
 /* 시트 하나(aoa)에서 헤더 행/POD/Container/오퍼레이터 컬럼 위치를 찾아, POD가 맞고 오퍼레이터가
-   허용 목록에 있는 컨테이너 번호를 결과 Set에 채워 넣는다. (여러 선사 형식이 공통으로 재사용) */
+   허용 목록에 있는 컨테이너 번호를 결과 Set에 채워 넣는다. (여러 선사 형식이 공통으로 재사용)
+   podHeader/cntrHeader/opHeader는 후보 이름 배열로 줄 수 있음 — 선사가 헤더 이름을 바꿔도 버티게.
+   headerTest를 안 주면 "컨테이너 컬럼 + 오퍼레이터 컬럼(+POD)"이 다 있는 행을 헤더로 봄.
+   반환값: 이 시트에서 헤더를 찾았는지 여부 */
 function scanManifestAoaInto(set, aoa, targetPod, opts) {
-  if (!aoa) return;
+  if (!aoa) return false;
   const { headerTest, podHeader, cntrHeader, opHeader, allowedOps, podHeaderIsFirstMatch } = opts;
+  const autoTest = (row) =>
+    findHeaderIdx(row, cntrHeader) !== -1 &&
+    (!opHeader || findHeaderIdx(row, opHeader) !== -1) &&
+    (opts.podRelativeToOp || !podHeader || findHeaderIdx(row, podHeader) !== -1);
+  const test = headerTest || autoTest;
   let headerRowIdx = -1;
   for (let i = 0; i < Math.min(aoa.length, 15); i++) {
-    if (headerTest(aoa[i] || [])) { headerRowIdx = i; break; }
+    if (test(aoa[i] || [])) { headerRowIdx = i; break; }
   }
-  if (headerRowIdx === -1) return;
+  if (headerRowIdx === -1) return false;
   const headers = aoa[headerRowIdx];
-  const cntrIdx = headers.findIndex((h) => h === cntrHeader);
+  const cntrIdx = findHeaderIdx(headers, cntrHeader);
   let podIdx, opIdx;
   if (opts.podRelativeToOp) {
     // 남성해운 형식: 앞쪽에 POD라는 이름의 다른 컬럼이 섞여있을 수 있어서, "Opr" 컬럼 바로 앞칸을 POD로 확정
-    opIdx = headers.findIndex((h) => h === opHeader);
+    opIdx = findHeaderIdx(headers, opHeader);
     podIdx = opIdx - 1;
   } else {
-    podIdx = podHeaderIsFirstMatch ? headers.findIndex((h) => h === podHeader) : headers.lastIndexOf(podHeader);
-    opIdx = opHeader ? headers.findIndex((h) => h === opHeader) : -1;
+    podIdx = findHeaderIdx(headers, podHeader, !podHeaderIsFirstMatch);
+    opIdx = opHeader ? findHeaderIdx(headers, opHeader) : -1;
   }
-  if (podIdx < 0 || cntrIdx === -1) return;
+  if (podIdx < 0 || cntrIdx === -1) return false;
 
   for (let r = headerRowIdx + 1; r < aoa.length; r++) {
     const row = aoa[r] || [];
-    const podOk = podCodesMatch(targetPod, row[podIdx]);
+    const podVal = String(row[podIdx] || "").trim().toUpperCase();
+    const podOk = podCodesMatch(targetPod, podVal);
     const opVal = opIdx >= 0 ? String(row[opIdx] || "").trim().toUpperCase() : null;
     const opOk = opIdx === -1 || !allowedOps ? true : allowedOps.includes(opVal);
     if (podOk && opOk && row[cntrIdx]) {
       set.add(String(row[cntrIdx]).replace(/\s+/g, "").toUpperCase());
     }
   }
+  return true;
 }
 
 /* 파일 두 개(양하목록/우리 양하리스트)가 다 준비되면, 우리 리스트의 POD를 기준으로
@@ -1011,8 +1036,8 @@ function scanManifestAoaInto(set, aoa, targetPod, opts) {
    선사마다 시트 구성·헤더 위치가 달라서 선사별로 따로 처리:
    - MSC: 시트 1개, "POD" 헤더 행 기준, 컨테이너 "Cntr No.", 오퍼레이터 "OPR"이 ZIM인 것만
    - ZIM: 시트 1개, "POD"·"Container"가 같이 있는 헤더 행, 오퍼레이터 "Line"이 GSL/ZIM인 것만
-   - 인터아시아: "ZIM"·"GSL" 시트 두 개를 각각 읽어서 합침 (시트 자체가 선사별로 나뉘어 있음)
-   - 남성해운(STARSHIP): "CNTR LIST" 시트가 있으면 그걸, 없으면 유일한 시트를 사용.
+   - 인터아시아: 시트가 선사별로 나뉘어 있음 → 모든 시트를 읽고 오퍼레이터(Carrier/Slot Operator)가 ZIM/GSL인 것만
+   - 남성해운(STARSHIP): 헤더("Container No"+"Opr")가 있는 시트를 전부 사용 (SUMMARY 제외).
      POD 헤더 이름이 겹쳐서 애매하니 "Opr" 바로 앞 칸을 POD로 확정, 오퍼레이터 GSL/ZIM만
    - TS LINE: 시트 1개, 위쪽 제목줄 아래 "Container Id"·"POD"·"Carrier" 헤더 행 기준, Carrier가 ZIM/GSL인 것만 */
 function recomputeCrossCheck() {
@@ -1034,19 +1059,24 @@ function recomputeCrossCheck() {
         podHeader: "POD", cntrHeader: "Container", opHeader: "Line", allowedOps: ["GSL", "ZIM"], podHeaderIsFirstMatch: true
       });
     } else if (carrier === "interasia") {
-      ["ZIM", "GSL"].forEach((sheetName) => {
+      // 예전엔 "ZIM"·"GSL" 시트만 읽었는데, 이제 시트가 선사별로 여러 개(IAL/GSL/NSS/ZIM/ONE...)라
+      // 모든 시트를 훑고 오퍼레이터 칸으로 ZIM/GSL만 걸러냄.
+      // 헤더 이름도 바뀜: "Container No" → "Container Id", "Carrier" → "Slot Operator" (둘 다 인식)
+      Object.keys(sheets).forEach((sheetName) => {
         scanManifestAoaInto(set, sheets[sheetName], crossCheckState.oursPod, {
-          headerTest: (row) => row.includes("POD") && row.includes("Container No"),
-          podHeader: "POD", cntrHeader: "Container No", opHeader: "Carrier", allowedOps: ["ZIM", "GSL"], podHeaderIsFirstMatch: true
+          podHeader: "POD", cntrHeader: ["Container No", "Container Id", "Container", "Cntr No"],
+          opHeader: ["Carrier", "Slot Operator", "Operator", "Opr"], allowedOps: ["ZIM", "GSL"], podHeaderIsFirstMatch: true
         });
       });
     } else if (carrier === "namsung") {
-      // "CNTR LIST", "LIST" 등 시트명이 파일마다 조금씩 달라서, SUMMARY가 아니면서 이름에 "LIST"가 들어간 시트를 찾음
-      const listSheetName = Object.keys(sheets).find((n) => /list/i.test(n) && !/summary/i.test(n));
-      const sheetName = listSheetName || sheets["CNTR LIST"] && "CNTR LIST" || Object.keys(sheets)[0];
-      scanManifestAoaInto(set, sheets[sheetName], crossCheckState.oursPod, {
-        headerTest: (row) => row.includes("Opr") && row.includes("Container No"),
-        cntrHeader: "Container No", opHeader: "Opr", allowedOps: ["ZIM", "GSL"], podRelativeToOp: true
+      // 시트 이름이 파일마다 다름 ("CNTR LIST", "LIST", "Sheet2" 등) — 제목만 있는 시트도 있어서
+      // 시트 이름으로 고르지 않고 헤더("Container No"+"Opr")가 있는 시트를 전부 훑음
+      Object.keys(sheets).forEach((sheetName) => {
+        if (/summary/i.test(sheetName)) return;
+        scanManifestAoaInto(set, sheets[sheetName], crossCheckState.oursPod, {
+          cntrHeader: ["Container No", "Container Id", "Cntr No"], opHeader: ["Opr", "Operator"],
+          allowedOps: ["ZIM", "GSL"], podRelativeToOp: true
+        });
       });
     } else if (carrier === "tsline") {
       // 시트 이름이 파일마다 다를 수 있어서, 헤더 행을 찾을 수 있는 시트를 전부 훑음 (보통 Sheet1 하나)
