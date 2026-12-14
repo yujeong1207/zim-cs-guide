@@ -694,6 +694,10 @@ function blsrOnClick(e) {
     blsrView = "simple";
     try { localStorage.setItem(BLSR_VIEW_KEY, blsrView); } catch (err) { /* 무시 */ }
     renderBlSrBody();
+  } else if (act === "sentView") {
+    const sr = t.dataset.sr;
+    if (blsrSentView[sr]) delete blsrSentView[sr]; else blsrSentView[sr] = 1;
+    renderBlSrBody();
   } else if (act === "replyOpen") {
     const srs = Array.from(blsrSel);
     if (!Object.keys(window.BLSR_REPLY_TEMPLATES || {}).length) { blsrSay("회신 템플릿 파일(guide_bl_reply_templates.js)이 아직 안 올라왔어요.", "bad"); return; }
@@ -982,7 +986,7 @@ async function blsrReplySend() {
       let j = null; try { j = await res.json(); } catch (e) {}
       if (res.ok && j && j.ok) {
         R.status[sr] = { st: "ok" }; okN++;
-        await blsrMarkReplied(sr, { kind: label, by: R.sig, at: Date.now() });
+        await blsrMarkReplied(sr, { kind: label, by: R.sig, at: Date.now(), emailId: (j && j.emailId) || "", html });
         blsrSel.delete(sr);
       } else {
         R.status[sr] = { st: "err", msg: (j && j.error) ? "흐름 오류: " + j.error : "흐름 실패 (" + res.status + ")" };
@@ -1093,7 +1097,8 @@ let blsrSel = new Set();
 const BLSR_REPLIED_COL = "blsrReplied";
 const BLSR_SIG_KEY = "blsr_reply_sig_v1";
 let blsrReplied = {};          // SR번호 → { kind, by, at }
-let blsrReply = null;          // 열려 있으면 { kind, sig, status: {sr: {st, msg}}, sending }   // 한눈에 보기에서 체크한 SR (고르기만, 완료는 위의 "완료 처리" 버튼으로)   // sr → { loading, text, err }
+let blsrReply = null;
+let blsrSentView = {};         // Resolve 필요 탭에서 "보낸 내용" 펼친 SR          // 열려 있으면 { kind, sig, status: {sr: {st, msg}}, sending }   // 한눈에 보기에서 체크한 SR (고르기만, 완료는 위의 "완료 처리" 버튼으로)   // sr → { loading, text, err }
 async function blsrOpenMail(sr) {
   if (blsrMailView[sr]) { delete blsrMailView[sr]; renderBlSrBody(); return; }
   const it = blsrItems.find((i) => i.sr === sr);
@@ -1131,6 +1136,16 @@ function blsrMailPanel(r) {
   return '<div class="bls-mail"><div class="bls-mail-sum">보드가 잡은 BL <b>' + n + "건</b>은 초록색" + (r.odd && r.odd.length ? ', <b style="color:#92400e;">형식이 다른 번호</b>는 노란색' : "") + "이에요. 색칠 안 된 BL 번호가 없으면 확인 끝이에요."
     + ' <button type="button" class="bls-link" data-blsr="mail" data-sr="' + blsrEsc(r.sr) + '">닫기</button></div><pre>' + html + "</pre></div>";
 }
+function blsrSentPanel(r) {
+  if (!blsrSentView[r.sr]) return "";
+  const rp = blsrReplied[r.sr] || {};
+  const body = rp.html
+    ? rp.html + '<div class="bls-sub" style="clear:both;margin-top:6px;">── 이 아래에 고객 원래 메일(Original Message)이 붙어서 나갔어요 ──</div>'
+    : '<div class="bls-sub">보낸 내용이 저장돼 있지 않아요 (이 기능 전에 보낸 건이에요). ZRM 타임라인에서 확인해 주세요.</div>';
+  return '<div class="bls-mail"><div class="bls-mail-sum">📤 <b>' + blsrEsc(rp.kind || "회신") + "</b> · " + blsrEsc(rp.by || "") + " · "
+    + blsrEsc(rp.at ? new Date(rp.at).toLocaleString("ko-KR") : "")
+    + ' <button type="button" class="bls-link" data-blsr="sentView" data-sr="' + blsrEsc(r.sr) + '">접기</button></div><div class="bls-reply-body">' + body + "</div></div>";
+}
 function blsrSimpleRow(r, tab) {
   const isNew = blsrNewSet.has(r.sr);
   const over = r.dueWall != null && r.dueWall < blsrNowWall();
@@ -1161,8 +1176,10 @@ function blsrSimpleRow(r, tab) {
     + (types.length ? '<span class="bls-type">' + blsrEsc(types.join("/")) + "</span>" : '<span class="bls-type"></span>')
     + '<span class="bls-what">' + what + "</span>"
     + '<span class="bls-due' + (over ? " over" : "") + '" title="' + blsrEsc(r.title) + '">' + (over ? "기한 지남" : blsrFmtWall(r.dueWall)) + "</span>"
-    + '<button type="button" class="bls-mailbtn' + (blsrMailView[r.sr] ? " on" : "") + '" data-blsr="mail" data-sr="' + blsrEsc(r.sr) + '" title="메일 본문을 여기서 바로 보고 BL을 확인해요">📧 메일</button>'
-    + "</div>" + blsrMailPanel(r);
+    + (tab === "resolve"
+      ? '<button type="button" class="bls-mailbtn' + (blsrSentView[r.sr] ? " on" : "") + '" data-blsr="sentView" data-sr="' + blsrEsc(r.sr) + '" title="내가 보낸 회신 내용 보기">📤 보낸 내용</button>'
+      : '<button type="button" class="bls-mailbtn' + (blsrMailView[r.sr] ? " on" : "") + '" data-blsr="mail" data-sr="' + blsrEsc(r.sr) + '" title="메일 본문을 여기서 바로 보고 BL을 확인해요">📧 메일</button>')
+    + "</div>" + (tab === "resolve" ? blsrSentPanel(r) : blsrMailPanel(r));
 }
 
 function renderBlSrBody() {
