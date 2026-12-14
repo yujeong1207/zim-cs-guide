@@ -434,7 +434,7 @@ async function blsrFlowCredsGet() {
     if (!doc.exists) return null;
     const d = doc.data();
     if (!d.url || !d.secret) return null;
-    blsrFlowCreds = { url: d.url, secret: d.secret };
+    blsrFlowCreds = { url: d.url, secret: d.secret, replyUrl: d.replyUrl || "" };
     return blsrFlowCreds;
   } catch (err) {
     console.error("SR 흐름 연동 정보 불러오기 실패:", err);
@@ -491,6 +491,7 @@ async function blsrRefreshFlow() {
     blsrLoadBodyCache();
     blsrApplyBodies();
     blsrDetectNew(items);
+    await blsrLoadReplied();
     blsrUpdateTitle();
     blsrSay("✅ " + items.length + "건을 가져왔어요", "ok");
     renderBlSrBody();
@@ -595,7 +596,9 @@ function blsrBind(wrap) {
   wrap.addEventListener("change", (e) => {
     const t = e.target;
     if (!t || !t.dataset) return;
-    if (t.dataset.blsr === "sel") {
+    if (t.dataset.blsr === "replySig") {
+      if (blsrReply) { blsrReply.sig = t.value; renderBlSrBody(); }
+    } else if (t.dataset.blsr === "sel") {
       if (t.checked) blsrSel.add(t.dataset.sr); else blsrSel.delete(t.dataset.sr);
       renderBlSrBody();
     } else if (t.dataset.blsr === "selGroup") {
@@ -691,6 +694,17 @@ function blsrOnClick(e) {
     blsrView = "simple";
     try { localStorage.setItem(BLSR_VIEW_KEY, blsrView); } catch (err) { /* 무시 */ }
     renderBlSrBody();
+  } else if (act === "replyOpen") {
+    const srs = Array.from(blsrSel);
+    if (!Object.keys(window.BLSR_REPLY_TEMPLATES || {}).length) { blsrSay("회신 템플릿 파일(guide_bl_reply_templates.js)이 아직 안 올라왔어요.", "bad"); return; }
+    blsrReply = { kind: "SWB", sig: blsrReplyDefaultSig(srs), status: {}, sending: false };
+    renderBlSrBody();
+  } else if (act === "replyKind") {
+    if (blsrReply && !blsrReply.sending) { blsrReply.kind = t.dataset.v; renderBlSrBody(); }
+  } else if (act === "replyClose") {
+    if (blsrReply && !blsrReply.sending) { blsrReply = null; renderBlSrBody(); }
+  } else if (act === "replySend") {
+    blsrReplySend();
   } else if (act === "doneSel") {
     const now = Date.now();
     blsrSel.forEach((sr) => { blsrDone[sr] = now; });
@@ -890,6 +904,98 @@ function blsrRowHtml(r) {
    ✅ 발행 가능: 모선별로 묶고 BL 번호를 바로 보여줘요 → 모선 단위로 복사해서 업무 프로그램에서 한 번에 처리
    ⏳ 입금 확인: 어떤 BL이 아직인지만
    ⚠️ 메일 확인: BL 번호 없음 · SWB 홀딩 불가 안내 · 제목/본문 타입 다름 */
+async function blsrLoadReplied() {
+  let local = {};
+  try { local = JSON.parse(localStorage.getItem("blsr_replied_local_v1") || "{}"); } catch (e) { local = {}; }
+  const out = Object.assign({}, local);
+  try {
+    await window.fbReady;
+    const snap = await window.fbDb.collection(BLSR_REPLIED_COL).get();
+    snap.forEach((d) => { out[d.id] = d.data(); });
+  } catch (err) { console.warn("회신 기록 불러오기 실패:", err); }
+  blsrReplied = out;
+}
+async function blsrMarkReplied(sr, rec) {
+  blsrReplied[sr] = rec;
+  try {
+    await window.fbReady;
+    await window.fbDb.collection(BLSR_REPLIED_COL).doc(sr).set(rec);
+  } catch (err) {
+    // 서버에 못 남기면 이 PC에라도 남겨요
+    console.warn("회신 기록 저장 실패(이 PC에만 저장):", err);
+    try { const l = JSON.parse(localStorage.getItem("blsr_replied_local_v1") || "{}"); l[sr] = rec; localStorage.setItem("blsr_replied_local_v1", JSON.stringify(l)); } catch (e) {}
+  }
+}
+function blsrReplyHtml(kind, sigName) {
+  const t = (window.BLSR_REPLY_TEMPLATES || {})[kind];
+  const sig = (window.BLSR_SIGNATURES || {})[sigName] || "";
+  return (t ? t.html : "") + sig + '<div style="clear:both;"></div>';
+}
+function blsrReplyDefaultSig(srs) {
+  const sigs = Object.keys(window.BLSR_SIGNATURES || {});
+  const owners = Array.from(new Set(srs.map((sr) => (blsrItems.find((i) => i.sr === sr) || {}).owner).filter(Boolean)));
+  if (owners.length === 1 && sigs.includes(owners[0])) return owners[0];
+  let saved = ""; try { saved = localStorage.getItem(BLSR_SIG_KEY) || ""; } catch (e) {}
+  return sigs.includes(saved) ? saved : (sigs[0] || "");
+}
+function blsrReplyPanel(issue) {
+  if (!blsrReply) return "";
+  const R = blsrReply;
+  const srs = Array.from(new Set(Array.from(blsrSel).concat(Object.keys(R.status))));
+  const rows = srs.map((sr) => issue.find((r) => r.sr === sr) || { sr, owner: "", title: "", bls: [] });
+  const sigs = Object.keys(window.BLSR_SIGNATURES || {});
+  const tpls = window.BLSR_REPLY_TEMPLATES || {};
+  const pending = rows.filter((r) => !(R.status[r.sr] && R.status[r.sr].st === "ok"));
+  let h = '<div class="bls-reply"><div class="bls-reply-h"><b>✉️ 회신 보내기</b><span class="bls-sub">보낸 사람: ZIM Korea Customer Service · 받는 사람: 각 SR의 원래 메일 보낸 사람 (FHR 잡힘)</span></div>';
+  h += '<div class="bls-reply-opts"><span>종류</span>' + Object.keys(tpls).map((k) => '<button type="button" class="blsr-chip' + (R.kind === k ? " on" : "") + '" data-blsr="replyKind" data-v="' + k + '"' + (R.sending ? " disabled" : "") + ">" + blsrEsc(tpls[k].label) + "</button>").join("")
+    + '<span style="margin-left:12px;">서명</span><select data-blsr="replySig"' + (R.sending ? " disabled" : "") + ">" + sigs.map((n) => '<option value="' + blsrEsc(n) + '"' + (n === R.sig ? " selected" : "") + ">" + blsrEsc(n) + "</option>").join("") + "</select></div>";
+  h += '<div class="bls-reply-list">' + rows.map((r) => {
+    const st = R.status[r.sr];
+    const done = blsrReplied[r.sr];
+    const stTxt = st ? (st.st === "sending" ? "⏳ 보내는 중" : st.st === "ok" ? "✅ 보냄" : "❌ " + blsrEsc(st.msg || "실패")) : (done ? '<span style="color:#b45309;">⚠️ 이미 ' + blsrEsc(done.kind) + " 회신 보냄 (" + blsrEsc(new Date(done.at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })) + ")</span>" : "");
+    return '<div class="bls-reply-row"><b>' + blsrEsc(r.sr.replace(/^SR-/, "")) + "</b><span>" + blsrEsc((r.owner || "-").split(" ")[0]) + '</span><span class="bls-sub">' + blsrEsc((r.bls || []).map((x) => x.bl).join(", ") || r.title || "") + '</span><span class="bls-reply-st">' + stTxt + "</span></div>";
+  }).join("") + "</div>";
+  h += '<details class="bls-reply-prev"><summary>본문 미리보기</summary><div class="bls-reply-body">' + blsrReplyHtml(R.kind, R.sig) + '<div class="bls-sub" style="margin-top:6px;">── 이 아래에 원래 메일(Original Message)이 자동으로 붙어요 ──</div></div></details>';
+  h += '<div class="bls-reply-btns">'
+    + (pending.length ? '<button type="button" class="bls-donebtn" data-blsr="replySend"' + (R.sending ? " disabled" : "") + ">" + (R.sending ? "보내는 중…" : "✉️ " + pending.length + "건 보내기") + "</button>" : "")
+    + '<button type="button" class="bls-link" data-blsr="replyClose"' + (R.sending ? " disabled" : "") + ">닫기</button></div></div>";
+  return h;
+}
+async function blsrReplySend() {
+  const R = blsrReply;
+  if (!R || R.sending) return;
+  const c = await blsrFlowCredsGet();
+  if (!c || !c.replyUrl) { blsrSay("회신 흐름 주소(Firestore secrets/srFlow의 replyUrl)가 없어요.", "bad"); return; }
+  const list = Array.from(blsrSel).filter((sr) => !(R.status[sr] && R.status[sr].st === "ok"));
+  if (!list.length) return;
+  try { localStorage.setItem(BLSR_SIG_KEY, R.sig); } catch (e) {}
+  const html = blsrReplyHtml(R.kind, R.sig);
+  const label = ((window.BLSR_REPLY_TEMPLATES || {})[R.kind] || {}).label || R.kind;
+  R.sending = true;
+  let okN = 0;
+  for (const sr of list) {
+    R.status[sr] = { st: "sending" }; renderBlSrBody();
+    try {
+      const ctl = new AbortController(); const tm = setTimeout(() => ctl.abort(), 120000);
+      const res = await fetch(c.replyUrl, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ secret: c.secret, sr, html }), signal: ctl.signal });
+      clearTimeout(tm);
+      let j = null; try { j = await res.json(); } catch (e) {}
+      if (res.ok && j && j.ok) {
+        R.status[sr] = { st: "ok" }; okN++;
+        await blsrMarkReplied(sr, { kind: label, by: R.sig, at: Date.now() });
+        blsrSel.delete(sr);
+      } else {
+        R.status[sr] = { st: "err", msg: (j && j.error) ? "흐름 오류: " + j.error : "흐름 실패 (" + res.status + ")" };
+      }
+    } catch (err) {
+      R.status[sr] = { st: "err", msg: err && err.name === "AbortError" ? "응답 없음 (Power Automate 실행 기록 확인)" : "연결 실패" };
+    }
+  }
+  R.sending = false;
+  renderBlSrBody();
+  blsrSay(okN === list.length ? "✅ " + okN + "건 회신 보냈어요. 📮 Resolve 필요에서 확인하세요" : "⚠️ " + okN + "/" + list.length + "건만 보냈어요. ❌ 표시를 확인해 주세요", okN === list.length ? "ok" : "bad");
+}
+
 function blsrMailReason(r) {
   if (r.holdNeeded) return "SWB 추후 요청 → 홀딩 불가 안내";
   if (r.titleTypes.length && r.bodyTypes.length && !r.bodyTypes.some((t) => r.titleTypes.includes(t))) return "제목과 본문 타입이 달라요";
@@ -898,6 +1004,7 @@ function blsrMailReason(r) {
   return "";
 }
 function blsrSimpleBucket(r) {
+  if (blsrReplied[r.sr]) return "resolve";
   if (blsrMailReason(r)) return "mail";
   return r.srStatus === "ready" ? "ready" : "wait";
 }
@@ -914,7 +1021,7 @@ function blsrVslColor(name) {
 }
 function blsrSimpleHtml(issue, others, payCache) {
   /* 완료 체크한 SR도 숨기지 않고 회색으로 맨 아래에 남겨요 (잘못 눌러도 바로 되돌릴 수 있게). 숫자 카드에는 안 세요 */
-  const b = { ready: [], wait: [], mail: [] }, bAll = { ready: [], wait: [], mail: [] };
+  const b = { ready: [], wait: [], mail: [], resolve: [] }, bAll = { ready: [], wait: [], mail: [], resolve: [] };
   issue.forEach((r) => { const k = blsrSimpleBucket(r); bAll[k].push(r); if (!blsrDone[r.sr]) b[k].push(r); });
   if (!b[blsrTab]) blsrTab = "ready";
 
@@ -932,19 +1039,19 @@ function blsrSimpleHtml(issue, others, payCache) {
 
   const card = (k, icon, label) => '<button type="button" class="bls-card k-' + k + (blsrTab === k ? " on" : "") + '" data-blsr="tab" data-v="' + k + '">'
     + '<span class="bls-num">' + b[k].length + '</span><span class="bls-lab">' + icon + " " + label + "</span></button>";
-  h += '<div class="bls-cards">' + card("ready", "✅", "지금 발행 가능") + card("wait", "⏳", "입금 확인 필요") + card("mail", "⚠️", "메일 확인 필요") + "</div>";
+  h += '<div class="bls-cards">' + card("ready", "✅", "지금 발행 가능") + card("wait", "⏳", "입금 확인 필요") + card("mail", "⚠️", "메일 확인 필요") + card("resolve", "📮", "회신 완료 · Resolve 필요") + "</div>";
   // 없어진 SR(다른 데서 종료됨)은 선택에서 빼요
   Array.from(blsrSel).forEach((sr) => { if (!issue.some((r) => r.sr === sr && !blsrDone[r.sr])) blsrSel.delete(sr); });
   h += '<div class="bls-actbar' + (blsrSel.size ? " on" : "") + '">'
     + (blsrSel.size
-      ? "<b>" + blsrSel.size + '건 선택</b><button type="button" class="bls-donebtn" data-blsr="doneSel">✅ 완료 처리</button><button type="button" class="bls-link" data-blsr="clearSel">선택 해제</button>'
-      : '<span>처리한 SR을 체크한 뒤 <b>완료 처리</b>를 누르세요. 모선 이름 옆 체크로 그 모선을 한 번에 고를 수 있어요.</span>')
-    + "</div>";
+      ? "<b>" + blsrSel.size + '건 선택</b><button type="button" class="bls-replybtn" data-blsr="replyOpen">✉️ 회신 보내기</button><button type="button" class="bls-donebtn" data-blsr="doneSel">✅ 완료 처리</button><button type="button" class="bls-link" data-blsr="clearSel">선택 해제</button>'
+      : '<span>처리한 SR을 체크한 뒤 <b>✉️ 회신 보내기</b>나 <b>완료 처리</b>를 누르세요. 모선 이름 옆 체크로 그 모선을 한 번에 고를 수 있어요.</span>')
+    + "</div>" + blsrReplyPanel(issue);
 
   const doneLast = (a, c) => (blsrDone[a.sr] ? 1 : 0) - (blsrDone[c.sr] ? 1 : 0);
   const list = bAll[blsrTab];
   if (!list.length) {
-    h += '<div class="bls-empty">' + (blsrTab === "ready" ? "지금 발행할 건이 없어요 👍" : "없어요 👍") + "</div>";
+    h += '<div class="bls-empty">' + (blsrTab === "ready" ? "지금 발행할 건이 없어요 👍" : blsrTab === "resolve" ? "Resolve할 건이 없어요 👍" : "없어요 👍") + "</div>";
   } else if (blsrTab === "ready") {
     // 모선별 묶음. 출항이 빠른/기한이 급한 모선부터
     const g = {};
@@ -980,7 +1087,13 @@ function blsrSimpleHtml(issue, others, payCache) {
 /* 📧 메일 보기: 그 SR의 마지막 메일을 그 자리에서 열어요. 잡은 BL은 초록, 형식이 다른 번호는 노랑으로 칠해요.
    본문은 화면에만 띄우고 저장하지 않아요 (새로고침하면 사라져요) */
 let blsrMailView = {};
-let blsrSel = new Set();   // 한눈에 보기에서 체크한 SR (고르기만, 완료는 위의 "완료 처리" 버튼으로)   // sr → { loading, text, err }
+let blsrSel = new Set();
+/* ✉️ 회신 보내기: Power Automate "SR 회신 보내기" 흐름(secrets/srFlow.replyUrl)을 SR 1건씩 불러요.
+   보낸 기록은 Firestore blsrReplied/{SR번호}에 남겨서 팀 전체 보드에 "📮 Resolve 필요"로 보여요. */
+const BLSR_REPLIED_COL = "blsrReplied";
+const BLSR_SIG_KEY = "blsr_reply_sig_v1";
+let blsrReplied = {};          // SR번호 → { kind, by, at }
+let blsrReply = null;          // 열려 있으면 { kind, sig, status: {sr: {st, msg}}, sending }   // 한눈에 보기에서 체크한 SR (고르기만, 완료는 위의 "완료 처리" 버튼으로)   // sr → { loading, text, err }
 async function blsrOpenMail(sr) {
   if (blsrMailView[sr]) { delete blsrMailView[sr]; renderBlSrBody(); return; }
   const it = blsrItems.find((i) => i.sr === sr);
@@ -1032,6 +1145,9 @@ function blsrSimpleRow(r, tab) {
     what = vtag + notYet.map((x) => '<button type="button" class="bls-bl wait" data-blsr="copyBl" data-bl="' + blsrEsc(x.bl) + '" title="' + blsrEsc(x.st.text) + '">' + blsrEsc(x.bl) + "</button>").join("")
       + (ok ? '<span class="bls-sub">나머지 ' + ok + "건은 발행 가능</span>" : "")
       + (r.paidHint ? '<span class="bls-sub">💬 제목에 이체증/입금</span>' : "");
+  } else if (tab === "resolve") {
+    const rp = blsrReplied[r.sr] || {};
+    what = vtag + '<span class="bls-resolved">📮 ' + blsrEsc(rp.kind || "회신") + " 보냄 · " + blsrEsc(rp.at ? new Date(rp.at).toLocaleString("ko-KR", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" }) : "") + (rp.by ? " · " + blsrEsc(String(rp.by).split(" ")[0]) : "") + '</span><span class="bls-sub">ZRM에서 카테고리2 CARGO RELEASE 지정 후 Resolve</span>';
   } else {
     what = vtag + '<span class="bls-reason">' + blsrEsc(blsrMailReason(r)) + "</span>";
   }
