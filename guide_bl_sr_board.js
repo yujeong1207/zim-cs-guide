@@ -1000,6 +1000,42 @@ async function blsrReplySend() {
   blsrSay(okN === list.length ? "✅ " + okN + "건 회신 보냈어요. 📮 Resolve 필요에서 확인하세요" : "⚠️ " + okN + "/" + list.length + "건만 보냈어요. ❌ 표시를 확인해 주세요", okN === list.length ? "ok" : "bad");
 }
 
+/* 📨 일반 문의 (발행 요청이 아닌 SR): 발행에 빠져서 밀리지 않게 카드로 늘 보여줘요 */
+function blsrDueLeft(due) {
+  if (due == null) return { txt: "기한 없음", lv: 0, ms: 1e18 };
+  const ms = due - blsrNowWall(), m = Math.round(Math.abs(ms) / 60000);
+  const span = m < 60 ? m + "분" : m < 1440 ? Math.floor(m / 60) + "시간" + (m % 60 >= 10 && m < 600 ? " " + (m % 60) + "분" : "") : Math.floor(m / 1440) + "일";
+  if (ms < 0) return { txt: span + " 지남", lv: 3, ms };
+  // 일반 문의는 2시간 안에 처리 → 1시간 남으면 노랑, 30분 남으면 빨강
+  return { txt: span + " 남음", lv: ms <= 30 * 60000 ? 2 : ms <= 60 * 60000 ? 1 : 0, ms };
+}
+/* 일반 문의 기한: ZRM 기한(Due)이 있으면 그걸, 없으면 받은 시각 + 2시간 */
+function blsrGDue(r) { return r.dueWall != null ? r.dueWall : (r.createdWall != null ? r.createdWall + 2 * 3600000 : null); }
+function blsrGeneralCard(others) {
+  const sorted = others.slice().sort((a, c) => (blsrGDue(a) == null ? 1e18 : blsrGDue(a)) - (blsrGDue(c) == null ? 1e18 : blsrGDue(c)));
+  const overN = sorted.filter((r) => blsrDueLeft(blsrGDue(r)).lv === 3).length;
+  const top = sorted[0] ? blsrDueLeft(blsrGDue(sorted[0])) : null;
+  const lv = overN ? 3 : top ? top.lv : 0;
+  const sub = !sorted.length ? "없어요 👍" : overN ? "⏰ 기한 지남 " + overN + "건" : "가장 급한 건 " + top.txt;
+  return '<button type="button" class="bls-card k-general lv' + lv + (blsrTab === "general" ? " on" : "") + '" data-blsr="tab" data-v="general">'
+    + '<span class="bls-num">' + others.length + '</span><span class="bls-lab">📨 일반 문의 SR</span><span class="bls-due-sub">' + sub + "</span></button>";
+}
+function blsrGeneralList(others) {
+  if (!others.length) return '<div class="bls-empty">일반 문의 SR이 없어요 👍</div>';
+  const rows = others.slice().sort((a, c) => (blsrGDue(a) == null ? 1e18 : blsrGDue(a)) - (blsrGDue(c) == null ? 1e18 : blsrGDue(c)));
+  return '<div class="bls-vsl">' + rows.map((r) => {
+    const d = blsrDueLeft(blsrGDue(r));
+    return '<div class="bls-row bls-grow">'
+      + '<span class="bls-dueleft lv' + d.lv + '">' + blsrEsc(d.txt) + "</span>"
+      + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (blsrNewSet.has(r.sr) ? " <em>NEW</em>" : "") + "</span>"
+      + '<span class="bls-own">' + blsrEsc((r.owner || "-").split(" ")[0]) + "</span>"
+      + '<span class="bls-gtitle" title="' + blsrEsc(r.title) + '">' + blsrEsc(r.title || "(제목 없음)") + "</span>"
+      + '<span class="bls-due">' + blsrEsc(blsrFmtWall(blsrGDue(r))) + "</span>"
+      + '<button type="button" class="bls-mailbtn' + (blsrMailView[r.sr] ? " on" : "") + '" data-blsr="mail" data-sr="' + blsrEsc(r.sr) + '">📧 메일</button>'
+      + "</div>" + blsrMailPanel(r);
+  }).join("") + "</div>";
+}
+
 function blsrMailReason(r) {
   if (r.holdNeeded) return "SWB 추후 요청 → 홀딩 불가 안내";
   if (r.titleTypes.length && r.bodyTypes.length && !r.bodyTypes.some((t) => r.titleTypes.includes(t))) return "제목과 본문 타입이 달라요";
@@ -1027,7 +1063,7 @@ function blsrSimpleHtml(issue, others, payCache) {
   /* 완료 체크한 SR도 숨기지 않고 회색으로 맨 아래에 남겨요 (잘못 눌러도 바로 되돌릴 수 있게). 숫자 카드에는 안 세요 */
   const b = { ready: [], wait: [], mail: [], resolve: [] }, bAll = { ready: [], wait: [], mail: [], resolve: [] };
   issue.forEach((r) => { const k = blsrSimpleBucket(r); bAll[k].push(r); if (!blsrDone[r.sr]) b[k].push(r); });
-  if (!b[blsrTab]) blsrTab = "ready";
+  if (!b[blsrTab] && blsrTab !== "general") blsrTab = "ready";
 
   const when = blsrUpdatedAt ? new Date(blsrUpdatedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
   const owners = Array.from(new Set(blsrItems.map((r) => r.owner).filter(Boolean))).sort();
@@ -1043,7 +1079,7 @@ function blsrSimpleHtml(issue, others, payCache) {
 
   const card = (k, icon, label) => '<button type="button" class="bls-card k-' + k + (blsrTab === k ? " on" : "") + '" data-blsr="tab" data-v="' + k + '">'
     + '<span class="bls-num">' + b[k].length + '</span><span class="bls-lab">' + icon + " " + label + "</span></button>";
-  h += '<div class="bls-cards">' + card("ready", "✅", "지금 발행 가능") + card("wait", "⏳", "입금 확인 필요") + card("mail", "⚠️", "메일 확인 필요") + card("resolve", "📮", "회신 완료 · Resolve 필요") + "</div>";
+  h += '<div class="bls-cards">' + card("ready", "✅", "지금 발행 가능") + card("wait", "⏳", "입금 확인 필요") + card("mail", "⚠️", "메일 확인 필요") + card("resolve", "📮", "회신 완료 · Resolve 필요") + blsrGeneralCard(others) + "</div>";
   // 없어진 SR(다른 데서 종료됨)은 선택에서 빼요
   Array.from(blsrSel).forEach((sr) => { if (!issue.some((r) => r.sr === sr && !blsrDone[r.sr])) blsrSel.delete(sr); });
   h += '<div class="bls-actbar' + (blsrSel.size ? " on" : "") + '">'
@@ -1053,6 +1089,7 @@ function blsrSimpleHtml(issue, others, payCache) {
     + "</div>" + blsrReplyPanel(issue);
 
   const doneLast = (a, c) => (blsrDone[a.sr] ? 1 : 0) - (blsrDone[c.sr] ? 1 : 0);
+  if (blsrTab === "general") return h + blsrGeneralList(others);
   const list = bAll[blsrTab];
   if (!list.length) {
     h += '<div class="bls-empty">' + (blsrTab === "ready" ? "지금 발행할 건이 없어요 👍" : blsrTab === "resolve" ? "Resolve할 건이 없어요 👍" : "없어요 👍") + "</div>";
@@ -1081,11 +1118,6 @@ function blsrSimpleHtml(issue, others, payCache) {
     h += '<div class="bls-vsl">' + list.slice().sort((a, c) => doneLast(a, c) || (a.dueWall == null ? 1e18 : a.dueWall) - (c.dueWall == null ? 1e18 : c.dueWall)).map((r) => blsrSimpleRow(r, blsrTab)).join("") + "</div>";
   }
   if (issue.some((r) => blsrDone[r.sr])) h += '<div class="bls-foot">완료 처리한 건은 회색으로 남고 ↩를 누르면 되돌아가요. 완료 표시는 이 PC에만 보여요.</div>';
-  if (others.length) {
-    h += '<details class="bls-others"><summary>발행 요청이 아닌 SR ' + others.length + "건 (놓친 게 없는지 확인용)</summary>"
-      + others.map((r) => '<div class="bls-other"><b>' + blsrEsc(r.sr.replace(/^SR-/, "")) + "</b> " + blsrEsc((r.owner || "-").split(" ")[0]) + (blsrNewSet.has(r.sr) ? " · 🆕" : "") + " · " + blsrEsc(r.title) + "</div>").join("")
-      + "</details>";
-  }
   return h;
 }
 /* 📧 메일 보기: 그 SR의 마지막 메일을 그 자리에서 열어요. 잡은 BL은 초록, 형식이 다른 번호는 노랑으로 칠해요.
