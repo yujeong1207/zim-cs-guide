@@ -192,10 +192,26 @@ function blsrMatchIssue(title) {
   return BLSR_ISSUE_RULES.filter((r) => r.re.test(t)).map((r) => r.label);
 }
 
+/* "ZIMUSEL 1234 5678", "ZIMU-SEL-12345678"처럼 띄어 쓰거나 끊어 쓴 번호도 붙여서 읽어요 */
+function blsrNormBlText(txt) {
+  return String(txt || "").toUpperCase().replace(/(ZIMU|GOSU)[\s\-_.]*SEL[\s\-_.]*(\d{4})[\s\-]?(\d{4})(?!\d)/g, "$1SEL$2$3");
+}
+/* 우리 형식은 아닌데 BL 번호처럼 보이는 것 (접두어 빠짐, 자릿수 틀림, "B/L NO: 12345678"처럼 숫자만) → 사람이 봐야 해요 */
+function blsrOddBls(text, found) {
+  const t = blsrNormBlText(text);
+  const digits = new Set(found.map((b) => b.slice(-8)));
+  const out = [];
+  const add = (v) => { v = v.replace(/\s+/g, " ").trim(); if (!out.includes(v)) out.push(v); };
+  (t.match(/(?:ZIMU|GOSU)SEL\d{7}(?!\d)|(?:ZIMU|GOSU)SEL\d{9,12}/g) || []).forEach(add);                       // 자릿수 틀림
+  (t.match(/(?<![A-Z0-9])(?:ZIM|GOS|ZIMUS|GOSUS)?SEL\d{8}(?!\d)/g) || []).forEach((v) => { if (!digits.has(v.slice(-8))) add(v); });   // 접두어 빠짐
+  let m; const re = /(?:B\/?L|비엘)\s*(?:NO\.?|NUMBER|번호)?[\s:#.\-]*(\d{8})(?!\d)/g;                      // "B/L NO: 12345678"
+  while ((m = re.exec(t))) { if (!digits.has(m[1])) add(m[0]); }
+  return out;
+}
 function blsrExtractBls(...texts) {
   const seen = [];
   texts.forEach((txt) => {
-    const m = String(txt || "").toUpperCase().match(BLSR_BL_RE) || [];
+    const m = blsrNormBlText(txt).match(BLSR_BL_RE) || [];
     m.forEach((b) => { if (!seen.includes(b)) seen.push(b); });
   });
   return seen;
@@ -254,7 +270,8 @@ function blsrBodyScan(html) {
   const deferArea = area.split(/[.!?。\n]+/).filter((x) => BLSR_DEFER_RE.test(x)).join("\n");
   const defer = BLSR_TYPE_RULES.filter((r) => r.re.test(deferArea)).map((r) => r.type);
   const issue = types.length > 0 || BLSR_BODY_ISSUE_RE.test(typeArea);
-  return { bls, types, defer, blTypes: blsrBlTypeMap(area), issue };
+  const odd = blsrOddBls(area, bls);
+  return { bls, types, defer, blTypes: blsrBlTypeMap(area), issue, odd };
 }
 function blsrBodyBls(html) { return blsrBodyScan(html).bls; }
 
@@ -318,6 +335,7 @@ function blsrBuild(items, payCache) {
       titleTypes: Array.from(new Set(keys.map((k) => BLSR_TITLE_TYPE[k]).filter(Boolean))),
       bodyTypes: it.bodyTypes || [],
       deferTypes: it.bodyDefer || [],
+      odd: it.bodyOdd || [],
       holdNeeded: (it.bodyDefer || []).includes("SWB"),
     });
   });
@@ -364,6 +382,7 @@ function blsrApplyBodies() {
     i.bodyDefer = c && c.mail === i.mailId ? (c.defer || []) : [];
     i.bodyBlTypes = c && c.mail === i.mailId ? (c.blTypes || {}) : {};
     i.bodyIssue = !!(c && c.mail === i.mailId && c.issue);
+    i.bodyOdd = c && c.mail === i.mailId ? (c.odd || []) : [];
   });
 }
 
@@ -438,7 +457,7 @@ async function blsrCallFlow(body) {
 
 /* 새 메일이 온(마지막 받은 메일이 바뀐) SR의 본문만 요청해서 BL 번호만 기억해요 */
 async function blsrFetchBodies() {
-  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId && blsrBodyCache[i.sr].defer && blsrBodyCache[i.sr].blTypes && blsrBodyCache[i.sr].issue !== undefined));
+  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId && blsrBodyCache[i.sr].defer && blsrBodyCache[i.sr].blTypes && blsrBodyCache[i.sr].issue !== undefined && blsrBodyCache[i.sr].odd !== undefined));
   if (!need.length) return;
   const ids = Array.from(new Set(need.map((i) => i.mailId)));
   for (let k = 0; k < ids.length; k += BLSR_MAIL_CHUNK) {
@@ -450,8 +469,8 @@ async function blsrFetchBodies() {
     rows.forEach((r) => { if (r && r.activityid) byId[String(r.activityid).toLowerCase()] = blsrBodyScan(r.description); });
     need.forEach((i) => {
       if (!chunk.includes(i.mailId)) return;
-      const sc = byId[i.mailId] || { bls: [], types: [], defer: [], blTypes: {}, issue: false };
-      blsrBodyCache[i.sr] = { mail: i.mailId, bls: sc.bls, types: sc.types, defer: sc.defer, blTypes: sc.blTypes, issue: !!sc.issue };
+      const sc = byId[i.mailId] || { bls: [], types: [], defer: [], blTypes: {}, issue: false, odd: [] };
+      blsrBodyCache[i.sr] = { mail: i.mailId, bls: sc.bls, types: sc.types, defer: sc.defer, blTypes: sc.blTypes, issue: !!sc.issue, odd: sc.odd || [] };
     });
     blsrSaveBodyCache();
     blsrApplyBodies();
@@ -666,6 +685,8 @@ function blsrOnClick(e) {
     blsrView = "simple";
     try { localStorage.setItem(BLSR_VIEW_KEY, blsrView); } catch (err) { /* 무시 */ }
     renderBlSrBody();
+  } else if (act === "mail") {
+    blsrOpenMail(t.dataset.sr);
   } else if (act === "tab") {
     blsrTab = t.dataset.v; renderBlSrBody();
   } else if (act === "expand") {
@@ -856,12 +877,24 @@ function blsrRowHtml(r) {
 function blsrMailReason(r) {
   if (r.holdNeeded) return "SWB 추후 요청 → 홀딩 불가 안내";
   if (r.titleTypes.length && r.bodyTypes.length && !r.bodyTypes.some((t) => r.titleTypes.includes(t))) return "제목과 본문 타입이 달라요";
+  if (r.odd && r.odd.length) return "BL 같은데 형식이 다른 번호: " + r.odd.slice(0, 3).join(", ") + (r.odd.length > 3 ? " 외" : "");
   if (r.srStatus === "nobl") return "BL 번호를 못 찾았어요";
   return "";
 }
 function blsrSimpleBucket(r) {
   if (blsrMailReason(r)) return "mail";
   return r.srStatus === "ready" ? "ready" : "wait";
+}
+/* 모선마다 색을 정해요. 같은 모선은 언제 봐도 같은 색 (이름으로 정해서 새로고침해도 안 바뀌어요) */
+const BLSR_VSL_COLORS = [
+  ["#2563eb", "#eff6ff"], ["#16a34a", "#f0fdf4"], ["#d97706", "#fffbeb"], ["#9333ea", "#faf5ff"],
+  ["#db2777", "#fdf2f8"], ["#0891b2", "#ecfeff"], ["#65a30d", "#f7fee7"], ["#0369a1", "#f0f9ff"],
+  ["#4f46e5", "#eef2ff"], ["#0d9488", "#f0fdfa"],
+];
+function blsrVslColor(name) {
+  let h = 0;
+  String(name || "").split("").forEach((c) => { h = (h * 31 + c.charCodeAt(0)) >>> 0; });
+  return BLSR_VSL_COLORS[h % BLSR_VSL_COLORS.length];
 }
 function blsrSimpleHtml(issue, others, payCache) {
   const live = issue.filter((r) => !blsrDone[r.sr]);
@@ -899,7 +932,8 @@ function blsrSimpleHtml(issue, others, payCache) {
       const bls = [];
       rows.forEach((r) => r.bls.forEach((x) => { if (!bls.includes(x.bl)) bls.push(x.bl); }));
       const dep = rows[0].vvl ? blsrDepartBadge(rows[0].vvl) : "";
-      h += '<div class="bls-vsl"><div class="bls-vhead"><b>🚢 ' + blsrEsc(k) + "</b>" + dep
+      const col = blsrVslColor(k);
+      h += '<div class="bls-vsl" style="border-color:' + col[0] + '55;border-left:5px solid ' + col[0] + ';"><div class="bls-vhead" style="background:' + col[1] + ';"><b style="color:' + col[0] + ';">🚢 ' + blsrEsc(k) + "</b>" + dep
         + '<span class="bls-vcnt">BL ' + bls.length + "건 · SR " + rows.length + "건</span>"
         + '<button type="button" class="bls-copy" data-blsr="copyGroup" data-bls="' + blsrEsc(bls.join(",")) + '">📋 BL ' + bls.length + "건 복사</button></div>"
         + rows.map((r) => blsrSimpleRow(r, "ready")).join("") + "</div>";
@@ -915,21 +949,62 @@ function blsrSimpleHtml(issue, others, payCache) {
   }
   return h;
 }
+/* 📧 메일 보기: 그 SR의 마지막 메일을 그 자리에서 열어요. 잡은 BL은 초록, 형식이 다른 번호는 노랑으로 칠해요.
+   본문은 화면에만 띄우고 저장하지 않아요 (새로고침하면 사라져요) */
+let blsrMailView = {};   // sr → { loading, text, err }
+async function blsrOpenMail(sr) {
+  if (blsrMailView[sr]) { delete blsrMailView[sr]; renderBlSrBody(); return; }
+  const it = blsrItems.find((i) => i.sr === sr);
+  if (!it || !it.mailId) { blsrMailView[sr] = { err: "이 SR에 연결된 메일이 없어요." }; renderBlSrBody(); return; }
+  blsrMailView[sr] = { loading: true }; renderBlSrBody();
+  try {
+    const rows = await blsrCallFlow({ mode: "mail", ids: [it.mailId] });
+    const r = rows.find((x) => x && String(x.activityid || "").toLowerCase() === it.mailId) || rows[0];
+    if (!blsrMailView[sr]) return;
+    blsrMailView[sr] = r ? { text: blsrHtmlToText(r.description).replace(/\n{3,}/g, "\n\n").trim() } : { err: "메일을 못 가져왔어요." };
+  } catch (err) {
+    if (blsrMailView[sr]) blsrMailView[sr] = { err: "메일을 못 가져왔어요: " + (err.message || err) };
+  }
+  renderBlSrBody();
+}
+function blsrMailPanel(r) {
+  const v = blsrMailView[r.sr];
+  if (!v) return "";
+  if (v.loading) return '<div class="bls-mail">메일 불러오는 중…</div>';
+  if (v.err) return '<div class="bls-mail">' + blsrEsc(v.err) + "</div>";
+  let text = v.text.length > 6000 ? v.text.slice(0, 6000) + "\n…(이하 생략)" : v.text;
+  const qm = text.toUpperCase().match(BLSR_QUOTE_RE);
+  let html = blsrEsc(text);
+  if (qm && qm.index > 0) {
+    const head = blsrEsc(text.slice(0, qm.index)), tail = blsrEsc(text.slice(qm.index));
+    html = head + '<div class="bls-mail-quote">── 여기부터 이전 메일 인용 ──' + tail + "</div>";
+  }
+  // 잡은 BL (띄어 쓴 것 포함) → 초록 / 형식이 다른 번호 → 노랑
+  html = html.replace(/(ZIMU|GOSU)[\s\-_.]*SEL[\s\-_.]*\d{4}[\s\-]?\d{4}(?!\d)/gi, (m) => '<mark class="ok">' + m + "</mark>");
+  (r.odd || []).forEach((o) => {
+    const core = o.match(/\d{7,12}/); if (!core) return;
+    html = html.replace(new RegExp("(?<![0-9>])" + core[0] + "(?![0-9])", "g"), (m) => '<mark class="odd">' + m + "</mark>");
+  });
+  const n = r.bls.length;
+  return '<div class="bls-mail"><div class="bls-mail-sum">보드가 잡은 BL <b>' + n + "건</b>은 초록색" + (r.odd && r.odd.length ? ', <b style="color:#92400e;">형식이 다른 번호</b>는 노란색' : "") + "이에요. 색칠 안 된 BL 번호가 없으면 확인 끝이에요."
+    + ' <button type="button" class="bls-link" data-blsr="mail" data-sr="' + blsrEsc(r.sr) + '">닫기</button></div><pre>' + html + "</pre></div>";
+}
 function blsrSimpleRow(r, tab) {
   const isNew = blsrNewSet.has(r.sr);
   const over = r.dueWall != null && r.dueWall < blsrNowWall();
   const types = Array.from(new Set(r.titleTypes.concat(r.bodyTypes)));
+  const vtag = tab !== "ready" && r.vvl ? '<span class="bls-vtag" style="color:' + blsrVslColor(r.vvl)[0] + ';background:' + blsrVslColor(r.vvl)[1] + ';">' + blsrEsc(r.vvl) + "</span>" : "";
   let what;
   if (tab === "ready") {
     what = r.bls.map((x) => '<button type="button" class="bls-bl" data-blsr="copyBl" data-bl="' + blsrEsc(x.bl) + '" title="클릭하면 복사">' + blsrEsc(x.bl) + (x.st.code === "credit" ? ' <i>신용</i>' : "") + "</button>").join("");
   } else if (tab === "wait") {
     const notYet = r.bls.filter((x) => x.st.code !== "paid" && x.st.code !== "credit");
     const ok = r.bls.length - notYet.length;
-    what = notYet.map((x) => '<button type="button" class="bls-bl wait" data-blsr="copyBl" data-bl="' + blsrEsc(x.bl) + '" title="' + blsrEsc(x.st.text) + '">' + blsrEsc(x.bl) + "</button>").join("")
+    what = vtag + notYet.map((x) => '<button type="button" class="bls-bl wait" data-blsr="copyBl" data-bl="' + blsrEsc(x.bl) + '" title="' + blsrEsc(x.st.text) + '">' + blsrEsc(x.bl) + "</button>").join("")
       + (ok ? '<span class="bls-sub">나머지 ' + ok + "건은 발행 가능</span>" : "")
       + (r.paidHint ? '<span class="bls-sub">💬 제목에 이체증/입금</span>' : "");
   } else {
-    what = '<span class="bls-reason">' + blsrEsc(blsrMailReason(r)) + "</span>";
+    what = vtag + '<span class="bls-reason">' + blsrEsc(blsrMailReason(r)) + "</span>";
   }
   return '<div class="bls-row' + (isNew ? " is-new" : "") + '" id="blsr-row-' + blsrEsc(r.sr) + '">'
     + '<input type="checkbox" class="blsr-check" data-blsr="done" data-sr="' + blsrEsc(r.sr) + '" title="처리 완료">'
@@ -937,8 +1012,9 @@ function blsrSimpleRow(r, tab) {
     + '<span class="bls-own">' + blsrEsc((r.owner || "-").split(" ")[0]) + "</span>"
     + (types.length ? '<span class="bls-type">' + blsrEsc(types.join("/")) + "</span>" : '<span class="bls-type"></span>')
     + '<span class="bls-what">' + what + "</span>"
-    + '<span class="bls-due' + (over ? " over" : "") + '" title="' + blsrEsc(r.title) + '">' + (over ? "기한 지남" : blsrFmtWall(r.dueWall).replace(/^\d{1,2}\/\d{1,2} /, (m) => m)) + "</span>"
-    + "</div>";
+    + '<span class="bls-due' + (over ? " over" : "") + '" title="' + blsrEsc(r.title) + '">' + (over ? "기한 지남" : blsrFmtWall(r.dueWall)) + "</span>"
+    + '<button type="button" class="bls-mailbtn' + (blsrMailView[r.sr] ? " on" : "") + '" data-blsr="mail" data-sr="' + blsrEsc(r.sr) + '" title="메일 본문을 여기서 바로 보고 BL을 확인해요">📧 메일</button>'
+    + "</div>" + blsrMailPanel(r);
 }
 
 function renderBlSrBody() {

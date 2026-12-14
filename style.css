@@ -2738,7 +2738,7 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .bls-vhead { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 8px 12px; background: #f9fafb; border-bottom: 1px solid #eef0f3; font-size: 14px; }
 .bls-vcnt { color: #6b7280; font-size: 13px; }
 .bls-copy { margin-left: auto; padding: 5px 12px; border-radius: 8px; border: 0; background: #16a34a; color: #fff; font-weight: 700; cursor: pointer; font-size: 13px; }
-.bls-row { display: grid; grid-template-columns: 20px 112px 62px 56px 1fr auto; gap: 8px; align-items: center; padding: 7px 12px; border-top: 1px solid #f1f2f4; font-size: 13px; }
+.bls-row { display: grid; grid-template-columns: 20px 112px 62px 56px 1fr auto auto; gap: 8px; align-items: center; padding: 7px 12px; border-top: 1px solid #f1f2f4; font-size: 13px; }
 .bls-row:first-child { border-top: 0; }
 .bls-row .blsr-check { margin: 0; width: 16px; height: 16px; }
 .bls-row.is-new { background: #f8fbff; }
@@ -2757,11 +2757,23 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .bls-empty { padding: 24px; text-align: center; color: #6b7280; border: 1px dashed #e5e7eb; border-radius: 10px; }
 .bls-foot { font-size: 12px; color: #9ca3af; margin-top: 4px; }
 @media (max-width: 640px) {
-  .bls-row { grid-template-columns: 20px 1fr auto; }
+  .bls-row { grid-template-columns: 20px 1fr auto auto; }
   .bls-own, .bls-type { display: none; }
-  .bls-what { grid-column: 2 / 4; }
+  .bls-what { grid-column: 2 / 5; }
   .bls-due { grid-row: 1; grid-column: 3; }
+  .bls-mailbtn { grid-row: 1; grid-column: 4; }
 }
 .bls-others { margin-top: 8px; font-size: 13px; color: #4b5563; }
 .bls-others summary { cursor: pointer; color: #6b7280; }
 .bls-other { padding: 5px 4px; border-top: 1px solid #f1f2f4; }
+.bls-vtag { font-size: 12px; font-weight: 700; padding: 1px 7px; border-radius: 6px; }
+.bls-copy { box-shadow: 0 1px 0 rgba(0,0,0,.06); }
+.bls-mailbtn { padding: 2px 8px; border-radius: 6px; border: 1px solid #d1d5db; background: #fff; font-size: 12px; cursor: pointer; white-space: nowrap; }
+.bls-mailbtn.on { background: #eff6ff; border-color: #93c5fd; }
+.bls-mail { margin: 0 12px 10px 40px; padding: 10px 12px; border: 1px solid #dbeafe; border-radius: 8px; background: #fbfdff; font-size: 12.5px; }
+.bls-mail-sum { margin-bottom: 6px; color: #374151; }
+.bls-mail pre { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 12.5px; line-height: 1.55; max-height: 320px; overflow: auto; color: #111827; }
+.bls-mail mark.ok { background: #bbf7d0; color: #065f46; border-radius: 3px; padding: 0 2px; }
+.bls-mail mark.odd { background: #fde68a; color: #92400e; border-radius: 3px; padding: 0 2px; }
+.bls-mail-quote { margin-top: 8px; color: #9ca3af; }
+.bls-mail-quote mark { opacity: .6; }
