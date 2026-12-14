@@ -42,6 +42,8 @@ const BLSR_TYPE_RULES = [
 const BLSR_TYPE_SKIP = /나중|추후|이후|이따|차후|아니|않|제외|취소|LATER|AFTER|NOT |NO NEED|INSTEAD|WITHOUT|CANCEL|WILL BE DONE/;
 /* "추후/나중에 …" 처럼 미루는 문장 (타입이 같이 나오면 "추후 요청"으로 따로 표시) */
 const BLSR_DEFER_RE = /나중|추후|이후|이따|차후|LATER|AFTER|WILL REQUEST|WILL BE REQUESTED/;
+/* 본문에서 "BL 발행 요청"으로 볼 말 (세금계산서 발행 같은 건 안 잡히게 BL/타입 단어 근처의 발행·발급만) */
+const BLSR_BODY_ISSUE_RE = /(B\/?L|비엘|SWB|웨이빌|WAY\s?BILL|서렌더|SURRENDER|OBL|EBL)[^\n]{0,20}(발행|발급|ISSU|RELEASE)|(발행|발급|ISSU|RELEASE)[^\n]{0,20}(B\/?L|비엘|SWB|웨이빌|WAY\s?BILL|서렌더|SURRENDER|OBL|EBL)/;
 /* 제목 키워드 → 타입 이름 */
 const BLSR_TITLE_TYPE = { "SWB": "SWB", "WAYBILL": "SWB", "웨이빌": "SWB", "SUR": "서렌더", "서렌더": "서렌더", "OBL": "OBL", "EBL": "eBL" };
 
@@ -251,7 +253,8 @@ function blsrBodyScan(html) {
   const types = BLSR_TYPE_RULES.filter((r) => r.re.test(typeArea)).map((r) => r.type);
   const deferArea = area.split(/[.!?。\n]+/).filter((x) => BLSR_DEFER_RE.test(x)).join("\n");
   const defer = BLSR_TYPE_RULES.filter((r) => r.re.test(deferArea)).map((r) => r.type);
-  return { bls, types, defer, blTypes: blsrBlTypeMap(area) };
+  const issue = types.length > 0 || BLSR_BODY_ISSUE_RE.test(typeArea);
+  return { bls, types, defer, blTypes: blsrBlTypeMap(area), issue };
 }
 function blsrBodyBls(html) { return blsrBodyScan(html).bls; }
 
@@ -307,7 +310,8 @@ function blsrBuild(items, payCache) {
     const t = it.title.toUpperCase();
     return Object.assign({}, it, {
       keys, bls,
-      isIssue: keys.length > 0,
+      isIssue: keys.length > 0 || !!it.bodyIssue,
+      bodyIssueOnly: !keys.length && !!it.bodyIssue,   // 제목엔 없고 본문에서만 발행 요청으로 잡힌 SR
       srStatus: blsrSrStatus(bls),
       paidHint: BLSR_PAID_HINT.test(t),
       eblHint: BLSR_EBL_HINT.test(t),
@@ -359,6 +363,7 @@ function blsrApplyBodies() {
     i.bodyTypes = c && c.mail === i.mailId ? (c.types || []) : [];
     i.bodyDefer = c && c.mail === i.mailId ? (c.defer || []) : [];
     i.bodyBlTypes = c && c.mail === i.mailId ? (c.blTypes || {}) : {};
+    i.bodyIssue = !!(c && c.mail === i.mailId && c.issue);
   });
 }
 
@@ -433,7 +438,7 @@ async function blsrCallFlow(body) {
 
 /* 새 메일이 온(마지막 받은 메일이 바뀐) SR의 본문만 요청해서 BL 번호만 기억해요 */
 async function blsrFetchBodies() {
-  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId && blsrBodyCache[i.sr].defer && blsrBodyCache[i.sr].blTypes));
+  const need = blsrItems.filter((i) => i.mailId && !(blsrBodyCache[i.sr] && blsrBodyCache[i.sr].mail === i.mailId && blsrBodyCache[i.sr].defer && blsrBodyCache[i.sr].blTypes && blsrBodyCache[i.sr].issue !== undefined));
   if (!need.length) return;
   const ids = Array.from(new Set(need.map((i) => i.mailId)));
   for (let k = 0; k < ids.length; k += BLSR_MAIL_CHUNK) {
@@ -445,8 +450,8 @@ async function blsrFetchBodies() {
     rows.forEach((r) => { if (r && r.activityid) byId[String(r.activityid).toLowerCase()] = blsrBodyScan(r.description); });
     need.forEach((i) => {
       if (!chunk.includes(i.mailId)) return;
-      const sc = byId[i.mailId] || { bls: [], types: [], defer: [], blTypes: {} };
-      blsrBodyCache[i.sr] = { mail: i.mailId, bls: sc.bls, types: sc.types, defer: sc.defer, blTypes: sc.blTypes };
+      const sc = byId[i.mailId] || { bls: [], types: [], defer: [], blTypes: {}, issue: false };
+      blsrBodyCache[i.sr] = { mail: i.mailId, bls: sc.bls, types: sc.types, defer: sc.defer, blTypes: sc.blTypes, issue: !!sc.issue };
     });
     blsrSaveBodyCache();
     blsrApplyBodies();
@@ -515,7 +520,7 @@ function renderBlSrBoard() {
     <div class="blsr-box">
       <div class="blsr-head"><button type="button" class="blsr-toggle" data-blsr="toggle" id="blsrToggle" aria-expanded="true">▾ <b>📥 발행 요청 SR 보드</b></button>
         <span id="blsrHeadInfo" class="blsr-headinfo"></span>
-        <span class="hint blsr-desc" style="margin:0;">ZRM의 우리 팀 SR을 5분마다 자동으로 가져와서, 제목에 SWB·SUR·OBL·서렌더·웨이빌·발행이 있는 SR만 모아 BL마다 입금/신용 상태를 보여줘요. 메일 본문은 이 화면 안에서만 읽고 저장하지 않아요.</span>
+        <span class="hint blsr-desc" style="margin:0;">ZRM의 우리 팀 SR을 5분마다 자동으로 가져와서, 제목이나 메일 본문에 SWB·SUR·OBL·서렌더·웨이빌·BL 발행 요청이 있는 SR만 모아 BL마다 입금/신용 상태를 보여줘요. 메일 본문은 이 화면 안에서만 읽고 저장하지 않아요.</span>
       </div>
       <div id="blsrInner">
       <div class="blsr-bar">
@@ -530,7 +535,7 @@ function renderBlSrBoard() {
       </div>
     </div>`;
   try { blsrOpen = localStorage.getItem(BLSR_OPEN_KEY) !== "0"; } catch (e) { blsrOpen = true; }
-  try { const v = localStorage.getItem(BLSR_VIEW_KEY); blsrView = (v === "full" || v === "compact") ? v : "simple"; } catch (e) { blsrView = "simple"; }
+  blsrView = "simple";   // 한눈에 보기만 써요
   blsrApplyOpen();
   blsrBind(wrap);
 
@@ -658,7 +663,7 @@ function blsrOnClick(e) {
   } else if (act === "sort") {
     blsrSort = t.dataset.v; renderBlSrBody();
   } else if (act === "view") {
-    blsrView = (t.dataset.v === "full" || t.dataset.v === "compact") ? t.dataset.v : "simple";
+    blsrView = "simple";
     try { localStorage.setItem(BLSR_VIEW_KEY, blsrView); } catch (err) { /* 무시 */ }
     renderBlSrBody();
   } else if (act === "tab") {
@@ -739,6 +744,7 @@ function blsrRowCompact(r) {
   const tone = (r.holdNeeded || mismatch) ? " tone-danger" : (r.srStatus !== "ready" ? " tone-warn" : "");
   const tags = [];
   if (isNew) tags.push('<span class="blsr-ctag is-new">NEW</span>');
+  if (r.bodyIssueOnly) tags.push('<span class="blsr-ctag" title="제목에는 발행 키워드가 없고 메일 본문에서 찾았어요">📄 본문</span>');
   const blTypeSet = new Set(r.bls.map((b) => b.type).filter(Boolean));
   const types = Array.from(new Set(r.titleTypes.concat(r.bodyTypes)));
   const showCount = blTypeSet.size >= 2;
@@ -813,6 +819,7 @@ function blsrRowHtml(r) {
   const over = r.dueWall != null && r.dueWall < nowWall && !done;
   const badges = [];
   if (isNew) badges.push('<span class="blsr-badge is-new-badge">🆕 NEW</span>');
+  if (r.bodyIssueOnly) badges.push('<span class="blsr-badge blsr-type from-body" title="제목에는 발행 키워드가 없고 메일 본문에서 찾았어요">📄 본문에서 발행 요청</span>');
   r.titleTypes.forEach((t) => badges.push('<span class="blsr-badge blsr-type">' + blsrEsc(t) + "</span>"));
   const bodyOnlyTypes = r.bodyTypes.filter((t) => !r.titleTypes.includes(t));
   bodyOnlyTypes.forEach((t) => badges.push('<span class="blsr-badge blsr-type from-body" title="메일 본문에서 찾은 타입">📄 ' + blsrEsc(t) + "</span>"));
@@ -870,8 +877,7 @@ function blsrSimpleHtml(issue, others, payCache) {
     + owners.map((o) => '<option value="' + blsrEsc(o) + '"' + (o === blsrOwnerFilter ? " selected" : "") + ">" + blsrEsc(o.split(" ")[0]) + "</option>").join("")
     + "</select>"
     + '<button type="button" class="bls-link" data-blsr="refreshFlow">🔄 갱신</button>'
-    + '<button type="button" class="bls-link" data-blsr="refreshPay">💰 입금현황</button>'
-    + '<button type="button" class="bls-link" data-blsr="view" data-v="compact">자세히 보기 ›</button></div>';
+    + '<button type="button" class="bls-link" data-blsr="refreshPay">💰 입금현황</button></div>';
 
   if (!payCache) h += '<div class="blsr-warn">입금현황이 아직 없어요. <button type="button" class="bls-link" data-blsr="refreshPay">💰 입금현황 불러오기</button></div>';
   if (blsrNewSet.size) h += '<div class="bls-newbar">🆕 새 SR ' + blsrNewSet.size + '건이 들어왔어요 (목록에 NEW 표시) <button type="button" class="bls-link" data-blsr="ackNew">확인</button></div>';
@@ -901,7 +907,12 @@ function blsrSimpleHtml(issue, others, payCache) {
   } else {
     h += '<div class="bls-vsl">' + list.slice().sort((a, c) => (a.dueWall == null ? 1e18 : a.dueWall) - (c.dueWall == null ? 1e18 : c.dueWall)).map((r) => blsrSimpleRow(r, blsrTab)).join("") + "</div>";
   }
-  h += '<div class="bls-foot">' + (doneToday ? "완료 체크 " + doneToday + "건 숨김 · " : "") + (others.length ? "발행 키워드 없는 SR " + others.length + "건은 자세히 보기에서 확인" : "") + "</div>";
+  if (doneToday) h += '<div class="bls-foot">완료 체크한 ' + doneToday + "건은 숨겼어요</div>";
+  if (others.length) {
+    h += '<details class="bls-others"><summary>발행 요청이 아닌 SR ' + others.length + "건 (놓친 게 없는지 확인용)</summary>"
+      + others.map((r) => '<div class="bls-other"><b>' + blsrEsc(r.sr.replace(/^SR-/, "")) + "</b> " + blsrEsc((r.owner || "-").split(" ")[0]) + (blsrNewSet.has(r.sr) ? " · 🆕" : "") + " · " + blsrEsc(r.title) + "</div>").join("")
+      + "</details>";
+  }
   return h;
 }
 function blsrSimpleRow(r, tab) {
@@ -922,7 +933,7 @@ function blsrSimpleRow(r, tab) {
   }
   return '<div class="bls-row' + (isNew ? " is-new" : "") + '" id="blsr-row-' + blsrEsc(r.sr) + '">'
     + '<input type="checkbox" class="blsr-check" data-blsr="done" data-sr="' + blsrEsc(r.sr) + '" title="처리 완료">'
-    + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (isNew ? ' <em>NEW</em>' : "") + "</span>"
+    + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (isNew ? ' <em>NEW</em>' : "") + (r.bodyIssueOnly ? ' <small title="제목엔 없고 메일 본문에서 발행 요청을 찾았어요">📄</small>' : "") + "</span>"
     + '<span class="bls-own">' + blsrEsc((r.owner || "-").split(" ")[0]) + "</span>"
     + (types.length ? '<span class="bls-type">' + blsrEsc(types.join("/")) + "</span>" : '<span class="bls-type"></span>')
     + '<span class="bls-what">' + what + "</span>"
@@ -973,7 +984,7 @@ function renderBlSrBody() {
     html += '<div class="blsr-new"><div>🆕 <b>새로 들어온 SR ' + blsrNewSet.size + "건</b>" + (newIssueN ? " (발행 요청 " + newIssueN + "건)" : "")
       + ' <button type="button" class="blsr-mini" data-blsr="ackNew">확인했어요</button></div>'
       + show.map((i) => '<div class="blsr-newitem"><button type="button" class="blsr-mini" data-blsr="goto" data-sr="' + blsrEsc(i.sr) + '">' + blsrEsc(i.sr) + "</button> "
-        + blsrEsc(i.owner || "-") + " · " + blsrEsc(i.title.length > 60 ? i.title.slice(0, 60) + "…" : i.title) + (blsrMatchIssue(i.title).length ? "" : " <span class=\"hint\" style=\"margin:0;\">(발행 키워드 없음)</span>") + "</div>").join("")
+        + blsrEsc(i.owner || "-") + " · " + blsrEsc(i.title.length > 60 ? i.title.slice(0, 60) + "…" : i.title) + (blsrMatchIssue(i.title).length || i.bodyIssue ? "" : " <span class=\"hint\" style=\"margin:0;\">(발행 키워드 없음)</span>") + "</div>").join("")
       + (newRows.length > show.length ? '<div class="hint" style="margin:0;">외 ' + (newRows.length - show.length) + "건</div>" : "")
       + "</div>";
   }

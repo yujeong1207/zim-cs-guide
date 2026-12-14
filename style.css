@@ -2726,7 +2726,6 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .blsr-box .bls-owner { width: auto; max-width: 130px; margin: 0; padding: 2px 4px; border: 1px solid #d1d5db; border-radius: 6px; font-size: 12.5px; }
 .bls-link { background: none; border: 0; padding: 0; color: #2563eb; cursor: pointer; font-size: 12.5px; }
 .bls-link:hover { text-decoration: underline; }
-.bls-top .bls-link:last-child { margin-left: auto; color: #6b7280; }
 .bls-newbar { margin-bottom: 10px; padding: 6px 10px; border-radius: 8px; background: #eff6ff; color: #1e40af; font-size: 13px; }
 .bls-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin-bottom: 12px; }
 .bls-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 10px 14px; border-radius: 10px; border: 1.5px solid #e5e7eb; background: #fff; cursor: pointer; text-align: left; }
@@ -2763,3 +2762,6 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
   .bls-what { grid-column: 2 / 4; }
   .bls-due { grid-row: 1; grid-column: 3; }
 }
+.bls-others { margin-top: 8px; font-size: 13px; color: #4b5563; }
+.bls-others summary { cursor: pointer; color: #6b7280; }
+.bls-other { padding: 5px 4px; border-top: 1px solid #f1f2f4; }
