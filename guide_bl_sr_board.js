@@ -595,7 +595,13 @@ function blsrBind(wrap) {
   wrap.addEventListener("change", (e) => {
     const t = e.target;
     if (!t || !t.dataset) return;
-    if (t.dataset.blsr === "done") {
+    if (t.dataset.blsr === "sel") {
+      if (t.checked) blsrSel.add(t.dataset.sr); else blsrSel.delete(t.dataset.sr);
+      renderBlSrBody();
+    } else if (t.dataset.blsr === "selGroup") {
+      (t.dataset.srs || "").split(",").filter(Boolean).forEach((sr) => { if (t.checked) blsrSel.add(sr); else blsrSel.delete(sr); });
+      renderBlSrBody();
+    } else if (t.dataset.blsr === "done") {
       if (t.checked) blsrDone[t.dataset.sr] = Date.now(); else delete blsrDone[t.dataset.sr];
       blsrSaveDone(); renderBlSrBody();
     } else if (t.dataset.blsr === "owner") {
@@ -685,6 +691,16 @@ function blsrOnClick(e) {
     blsrView = "simple";
     try { localStorage.setItem(BLSR_VIEW_KEY, blsrView); } catch (err) { /* 무시 */ }
     renderBlSrBody();
+  } else if (act === "doneSel") {
+    const now = Date.now();
+    blsrSel.forEach((sr) => { blsrDone[sr] = now; });
+    const n = blsrSel.size; blsrSel = new Set();
+    blsrSaveDone(); renderBlSrBody();
+    blsrSay("✅ " + n + "건 완료 처리했어요", "ok");
+  } else if (act === "clearSel") {
+    blsrSel = new Set(); renderBlSrBody();
+  } else if (act === "undoDone") {
+    delete blsrDone[t.dataset.sr]; blsrSaveDone(); renderBlSrBody();
   } else if (act === "mail") {
     blsrOpenMail(t.dataset.sr);
   } else if (act === "tab") {
@@ -897,10 +913,9 @@ function blsrVslColor(name) {
   return BLSR_VSL_COLORS[h % BLSR_VSL_COLORS.length];
 }
 function blsrSimpleHtml(issue, others, payCache) {
-  const live = issue.filter((r) => !blsrDone[r.sr]);
-  const doneToday = issue.length - live.length;
-  const b = { ready: [], wait: [], mail: [] };
-  live.forEach((r) => b[blsrSimpleBucket(r)].push(r));
+  /* 완료 체크한 SR도 숨기지 않고 회색으로 맨 아래에 남겨요 (잘못 눌러도 바로 되돌릴 수 있게). 숫자 카드에는 안 세요 */
+  const b = { ready: [], wait: [], mail: [] }, bAll = { ready: [], wait: [], mail: [] };
+  issue.forEach((r) => { const k = blsrSimpleBucket(r); bAll[k].push(r); if (!blsrDone[r.sr]) b[k].push(r); });
   if (!b[blsrTab]) blsrTab = "ready";
 
   const when = blsrUpdatedAt ? new Date(blsrUpdatedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
@@ -918,8 +933,16 @@ function blsrSimpleHtml(issue, others, payCache) {
   const card = (k, icon, label) => '<button type="button" class="bls-card k-' + k + (blsrTab === k ? " on" : "") + '" data-blsr="tab" data-v="' + k + '">'
     + '<span class="bls-num">' + b[k].length + '</span><span class="bls-lab">' + icon + " " + label + "</span></button>";
   h += '<div class="bls-cards">' + card("ready", "✅", "지금 발행 가능") + card("wait", "⏳", "입금 확인 필요") + card("mail", "⚠️", "메일 확인 필요") + "</div>";
+  // 없어진 SR(다른 데서 종료됨)은 선택에서 빼요
+  Array.from(blsrSel).forEach((sr) => { if (!issue.some((r) => r.sr === sr && !blsrDone[r.sr])) blsrSel.delete(sr); });
+  h += '<div class="bls-actbar' + (blsrSel.size ? " on" : "") + '">'
+    + (blsrSel.size
+      ? "<b>" + blsrSel.size + '건 선택</b><button type="button" class="bls-donebtn" data-blsr="doneSel">✅ 완료 처리</button><button type="button" class="bls-link" data-blsr="clearSel">선택 해제</button>'
+      : '<span>처리한 SR을 체크한 뒤 <b>완료 처리</b>를 누르세요. 모선 이름 옆 체크로 그 모선을 한 번에 고를 수 있어요.</span>')
+    + "</div>";
 
-  const list = b[blsrTab];
+  const doneLast = (a, c) => (blsrDone[a.sr] ? 1 : 0) - (blsrDone[c.sr] ? 1 : 0);
+  const list = bAll[blsrTab];
   if (!list.length) {
     h += '<div class="bls-empty">' + (blsrTab === "ready" ? "지금 발행할 건이 없어요 👍" : "없어요 👍") + "</div>";
   } else if (blsrTab === "ready") {
@@ -927,21 +950,26 @@ function blsrSimpleHtml(issue, others, payCache) {
     const g = {};
     list.forEach((r) => { const k = r.vvl || "(모선 없음)"; (g[k] = g[k] || []).push(r); });
     const minDue = (l) => Math.min.apply(null, l.map((r) => (r.dueWall == null ? 1e18 : r.dueWall)));
-    Object.keys(g).sort((a, c) => minDue(g[a]) - minDue(g[c])).forEach((k) => {
-      const rows = g[k].slice().sort((a, c) => (a.cucc || "").localeCompare(c.cucc || ""));
+    const allDone = (k) => g[k].every((r) => blsrDone[r.sr]) ? 1 : 0;
+    Object.keys(g).sort((a, c) => allDone(a) - allDone(c) || minDue(g[a]) - minDue(g[c])).forEach((k) => {
+      const rows = g[k].slice().sort((a, c) => doneLast(a, c) || (a.cucc || "").localeCompare(c.cucc || ""));
       const bls = [];
-      rows.forEach((r) => r.bls.forEach((x) => { if (!bls.includes(x.bl)) bls.push(x.bl); }));
+      rows.filter((r) => !blsrDone[r.sr]).forEach((r) => r.bls.forEach((x) => { if (!bls.includes(x.bl)) bls.push(x.bl); }));
       const dep = rows[0].vvl ? blsrDepartBadge(rows[0].vvl) : "";
       const col = blsrVslColor(k);
-      h += '<div class="bls-vsl" style="border-color:' + col[0] + '55;border-left:5px solid ' + col[0] + ';"><div class="bls-vhead" style="background:' + col[1] + ';"><b style="color:' + col[0] + ';">🚢 ' + blsrEsc(k) + "</b>" + dep
-        + '<span class="bls-vcnt">BL ' + bls.length + "건 · SR " + rows.length + "건</span>"
-        + '<button type="button" class="bls-copy" data-blsr="copyGroup" data-bls="' + blsrEsc(bls.join(",")) + '">📋 BL ' + bls.length + "건 복사</button></div>"
+      const liveSrs = rows.filter((r) => !blsrDone[r.sr]).map((r) => r.sr);
+      const allSel = liveSrs.length && liveSrs.every((sr) => blsrSel.has(sr));
+      h += '<div class="bls-vsl" style="border-color:' + col[0] + '55;border-left:5px solid ' + col[0] + ';"><div class="bls-vhead" style="background:' + col[1] + ';">'
+        + (liveSrs.length ? '<input type="checkbox" class="blsr-check" data-blsr="selGroup" data-srs="' + blsrEsc(liveSrs.join(",")) + '"' + (allSel ? " checked" : "") + ' title="이 모선 SR 모두 고르기">' : "")
+        + '<b style="color:' + col[0] + ';">🚢 ' + blsrEsc(k) + "</b>" + dep
+        + '<span class="bls-vcnt">BL ' + bls.length + "건 · SR " + rows.filter((r) => !blsrDone[r.sr]).length + "건" + (rows.some((r) => blsrDone[r.sr]) ? " (완료 " + rows.filter((r) => blsrDone[r.sr]).length + "건)" : "") + "</span>"
+        + (bls.length ? '<button type="button" class="bls-copy" data-blsr="copyGroup" data-bls="' + blsrEsc(bls.join(",")) + '">📋 BL ' + bls.length + "건 복사</button>" : "") + "</div>"
         + rows.map((r) => blsrSimpleRow(r, "ready")).join("") + "</div>";
     });
   } else {
-    h += '<div class="bls-vsl">' + list.slice().sort((a, c) => (a.dueWall == null ? 1e18 : a.dueWall) - (c.dueWall == null ? 1e18 : c.dueWall)).map((r) => blsrSimpleRow(r, blsrTab)).join("") + "</div>";
+    h += '<div class="bls-vsl">' + list.slice().sort((a, c) => doneLast(a, c) || (a.dueWall == null ? 1e18 : a.dueWall) - (c.dueWall == null ? 1e18 : c.dueWall)).map((r) => blsrSimpleRow(r, blsrTab)).join("") + "</div>";
   }
-  if (doneToday) h += '<div class="bls-foot">완료 체크한 ' + doneToday + "건은 숨겼어요</div>";
+  if (issue.some((r) => blsrDone[r.sr])) h += '<div class="bls-foot">완료 처리한 건은 회색으로 남고 ↩를 누르면 되돌아가요. 완료 표시는 이 PC에만 보여요.</div>';
   if (others.length) {
     h += '<details class="bls-others"><summary>발행 요청이 아닌 SR ' + others.length + "건 (놓친 게 없는지 확인용)</summary>"
       + others.map((r) => '<div class="bls-other"><b>' + blsrEsc(r.sr.replace(/^SR-/, "")) + "</b> " + blsrEsc((r.owner || "-").split(" ")[0]) + (blsrNewSet.has(r.sr) ? " · 🆕" : "") + " · " + blsrEsc(r.title) + "</div>").join("")
@@ -951,7 +979,8 @@ function blsrSimpleHtml(issue, others, payCache) {
 }
 /* 📧 메일 보기: 그 SR의 마지막 메일을 그 자리에서 열어요. 잡은 BL은 초록, 형식이 다른 번호는 노랑으로 칠해요.
    본문은 화면에만 띄우고 저장하지 않아요 (새로고침하면 사라져요) */
-let blsrMailView = {};   // sr → { loading, text, err }
+let blsrMailView = {};
+let blsrSel = new Set();   // 한눈에 보기에서 체크한 SR (고르기만, 완료는 위의 "완료 처리" 버튼으로)   // sr → { loading, text, err }
 async function blsrOpenMail(sr) {
   if (blsrMailView[sr]) { delete blsrMailView[sr]; renderBlSrBody(); return; }
   const it = blsrItems.find((i) => i.sr === sr);
@@ -1006,8 +1035,11 @@ function blsrSimpleRow(r, tab) {
   } else {
     what = vtag + '<span class="bls-reason">' + blsrEsc(blsrMailReason(r)) + "</span>";
   }
-  return '<div class="bls-row' + (isNew ? " is-new" : "") + '" id="blsr-row-' + blsrEsc(r.sr) + '">'
-    + '<input type="checkbox" class="blsr-check" data-blsr="done" data-sr="' + blsrEsc(r.sr) + '" title="처리 완료">'
+  const done = !!blsrDone[r.sr];
+  return '<div class="bls-row' + (isNew ? " is-new" : "") + (done ? " is-done" : "") + (blsrSel.has(r.sr) ? " is-sel" : "") + '" id="blsr-row-' + blsrEsc(r.sr) + '">'
+    + (done
+      ? '<button type="button" class="bls-undo" data-blsr="undoDone" data-sr="' + blsrEsc(r.sr) + '" title="완료 취소">↩</button>'
+      : '<input type="checkbox" class="blsr-check" data-blsr="sel" data-sr="' + blsrEsc(r.sr) + '"' + (blsrSel.has(r.sr) ? " checked" : "") + ' title="고르기">')
     + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (isNew ? ' <em>NEW</em>' : "") + (r.bodyIssueOnly ? ' <small title="제목엔 없고 메일 본문에서 발행 요청을 찾았어요">📄</small>' : "") + "</span>"
     + '<span class="bls-own">' + blsrEsc((r.owner || "-").split(" ")[0]) + "</span>"
     + (types.length ? '<span class="bls-type">' + blsrEsc(types.join("/")) + "</span>" : '<span class="bls-type"></span>')

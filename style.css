@@ -2777,3 +2777,14 @@ a.tf-name:hover { color: #4338ca; text-decoration: underline; }
 .bls-mail mark.odd { background: #fde68a; color: #92400e; border-radius: 3px; padding: 0 2px; }
 .bls-mail-quote { margin-top: 8px; color: #9ca3af; }
 .bls-mail-quote mark { opacity: .6; }
+.bls-row.is-done { opacity: .45; background: #fafafa; }
+.bls-row.is-done .bls-sr, .bls-row.is-done .bls-bl { text-decoration: line-through; }
+.bls-actbar { position: sticky; top: 0; z-index: 5; display: flex; gap: 10px; align-items: center; margin-bottom: 10px; padding: 7px 12px; border-radius: 8px; background: #f9fafb; border: 1px dashed #e5e7eb; font-size: 12.5px; color: #6b7280; }
+.bls-actbar.on { background: #1e293b; border: 1px solid #1e293b; color: #fff; font-size: 13.5px; }
+.bls-actbar.on .bls-link { color: #cbd5e1; }
+.bls-donebtn { padding: 5px 14px; border-radius: 8px; border: 0; background: #22c55e; color: #fff; font-weight: 700; cursor: pointer; font-size: 13px; }
+.bls-vhead .blsr-check { margin: 0; width: 16px; height: 16px; }
+.bls-row.is-sel { background: #eff6ff; }
+.bls-undo { width: 20px; height: 20px; padding: 0; border: 1px solid #d1d5db; border-radius: 4px; background: #fff; cursor: pointer; font-size: 12px; opacity: 1; }
+.bls-row.is-done { opacity: 1; background: #fafafa; }
+.bls-row.is-done > *:not(.bls-undo) { opacity: .45; }
