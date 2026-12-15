@@ -37,12 +37,18 @@ const TT_LINK_FIXES = [
   { id: "ttp_11", wrong: "https://www.apmterminals.com/track-and-trace/vessel-schedule?terminal=INNSA", right: "https://porthouston.com/toolbox/container-terminals/schedules-arrivals/" },
   { id: "ttp_12", wrong: "https://losangeles.trapac.com/", right: "https://www.apmterminals.com/track-and-trace/vessel-schedule" }
 ];
+/* T/T 일수 정정 - ZMP 아쉬도드→하이파 5일 → 1일 (Haifa 61 → 57). 예전 값 그대로일 때만 바꿈. */
+const TT_DAY_FIXES = [
+  { id: "ttp_26", wrong: 61, right: 57 }
+];
 (function fixTtLinks() {
   let changed = false;
   (TT_LINES || []).forEach((line) => {
     (line.ports || []).forEach((port) => {
       const fix = TT_LINK_FIXES.find((f) => f.id === port.id && f.wrong === port.url);
       if (fix) { port.url = fix.right; changed = true; }
+      const ttFix = TT_DAY_FIXES.find((f) => f.id === port.id && f.wrong === port.tt);
+      if (ttFix) { port.tt = ttFix.right; changed = true; }
     });
   });
   if (changed) saveData();

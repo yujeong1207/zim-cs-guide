@@ -2907,7 +2907,7 @@ const DEFAULT_TT_LINES = [
         "id": "ttp_26",
         "code": "ILHFA",
         "name": "Haifa",
-        "tt": 61,
+        "tt": 57,
         "url": null
       }
     ]
