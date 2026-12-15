@@ -1046,6 +1046,11 @@ function blsrSearchHtml(issue, others) {
   if (oth.length) h += '<div class="bls-sres" style="margin-top:8px;">📨 일반 문의 SR</div>' + blsrGeneralList(oth);
   return h;
 }
+function blsrVslTag(vvl) {
+  if (!vvl) return "";
+  const c = blsrVslColor(vvl);
+  return '<span class="bls-vtag" style="color:' + c[0] + ";background:" + c[1] + ';">' + blsrEsc(vvl) + "</span>" + blsrDepartBadge(vvl);
+}
 function blsrZrmLink(r) {
   return r.iid ? '<a class="bls-zrm" href="' + BLSR_ZRM_URL + encodeURIComponent(r.iid) + '" target="zimZrmSr" title="ZRM에서 이 SR 열기 (항상 같은 ZRM 탭 하나에서 열려요)">ZRM↗</a>' : "";
 }
@@ -1067,7 +1072,7 @@ function blsrGeneralList(others) {
       + '<span class="bls-dueleft lv' + d.lv + '">' + blsrEsc(d.txt) + "</span>"
       + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (blsrNewSet.has(r.sr) ? " <em>NEW</em>" : "") + " " + blsrZrmLink(r) + "</span>"
       + '<span class="bls-own">' + blsrEsc((r.owner || "-").split(" ")[0]) + "</span>"
-      + '<span class="bls-gtitle" title="' + blsrEsc(r.title) + '">' + blsrEsc(r.title || "(제목 없음)") + "</span>"
+      + '<span class="bls-gtitle" title="' + blsrEsc(r.title) + '">' + blsrVslTag(r.vvl) + " " + blsrEsc(r.title || "(제목 없음)") + "</span>"
       + '<span class="bls-due">' + blsrEsc(blsrFmtWall(blsrGDue(r))) + "</span>"
       + '<button type="button" class="bls-mailbtn' + (blsrMailView[r.sr] ? " on" : "") + '" data-blsr="mail" data-sr="' + blsrEsc(r.sr) + '">📧 메일</button>'
       + "</div>" + blsrMailPanel(r);
@@ -1225,7 +1230,8 @@ function blsrSimpleRow(r, tab) {
   const isNew = blsrNewSet.has(r.sr);
   const over = r.dueWall != null && r.dueWall < blsrNowWall();
   const types = Array.from(new Set(r.titleTypes.concat(r.bodyTypes)));
-  const vtag = tab !== "ready" && r.vvl ? '<span class="bls-vtag" style="color:' + blsrVslColor(r.vvl)[0] + ';background:' + blsrVslColor(r.vvl)[1] + ';">' + blsrEsc(r.vvl) + "</span>" : "";
+  // 모선별로 묶이지 않는 화면(입금 확인·메일 확인·Resolve·검색)에서는 줄마다 모선과 출항일을 같이 보여줘요
+  const vtag = (tab !== "ready" || blsrQuery.trim()) ? blsrVslTag(r.vvl) : "";
   let what;
   if (tab === "ready") {
     what = r.bls.map((x) => '<button type="button" class="bls-bl" data-blsr="copyBl" data-bl="' + blsrEsc(x.bl) + '" title="클릭하면 복사">' + blsrEsc(x.bl) + (x.st.code === "credit" ? ' <i>신용</i>' : "") + "</button>").join("");
