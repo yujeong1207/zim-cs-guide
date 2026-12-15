@@ -143,6 +143,7 @@ function blsrMapDataverse(r) {
     status: blsrStr(r["statuscode" + F]),
     account: blsrStr(r["_zimcrm_accountid_value" + F]),
     mailId: blsrStr(r._zimcrm_lastincomingemailid_value).toLowerCase(),
+    iid: blsrStr(r.incidentid).toLowerCase(),
   };
 }
 
@@ -593,6 +594,15 @@ function blsrBind(wrap) {
   if (wrap.dataset.blsrBound === "1") return;
   wrap.dataset.blsrBound = "1";
   wrap.addEventListener("click", blsrOnClick);
+  wrap.addEventListener("input", (e) => {
+    const t = e.target;
+    if (!t || t.dataset.blsr !== "q") return;
+    blsrQuery = t.value;
+    const pos = t.selectionStart;
+    renderBlSrBody();
+    const n = document.getElementById("blsrQ");
+    if (n) { n.focus(); try { n.setSelectionRange(pos, pos); } catch (err) {} }
+  });
   wrap.addEventListener("change", (e) => {
     const t = e.target;
     if (!t || !t.dataset) return;
@@ -694,6 +704,9 @@ function blsrOnClick(e) {
     blsrView = "simple";
     try { localStorage.setItem(BLSR_VIEW_KEY, blsrView); } catch (err) { /* 무시 */ }
     renderBlSrBody();
+  } else if (act === "qClear") {
+    blsrQuery = ""; renderBlSrBody();
+    const n = document.getElementById("blsrQ"); if (n) n.focus();
   } else if (act === "sentView") {
     const sr = t.dataset.sr;
     if (blsrSentView[sr]) delete blsrSentView[sr]; else blsrSentView[sr] = 1;
@@ -1011,6 +1024,31 @@ function blsrDueLeft(due) {
 }
 /* 일반 문의 기한: ZRM 기한(Due)이 있으면 그걸, 없으면 받은 시각 + 2시간 */
 function blsrGDue(r) { return r.dueWall != null ? r.dueWall : (r.createdWall != null ? r.createdWall + 2 * 3600000 : null); }
+function blsrSearchHtml(issue, others) {
+  const q = blsrQuery.trim().toUpperCase().replace(/\s+/g, "");
+  const digits = /^\d{3,}$/.test(q);
+  const hit = (r) => {
+    const bls = (r.bls || []).map((x) => x.bl).concat([r.cons || ""]);
+    if (bls.some((b) => b && (digits ? b.replace(/\D/g, "").includes(q) : b.includes(q)))) return true;
+    const hay = [r.sr, r.title, r.account, r.cucc, r.vvl, r.owner].join(" ").toUpperCase().replace(/\s+/g, "");
+    return hay.includes(q);
+  };
+  const tabName = { ready: "✅ 발행 가능", wait: "⏳ 입금 확인", mail: "⚠️ 메일 확인", resolve: "📮 Resolve 필요" };
+  const iss = issue.filter(hit), oth = others.filter(hit);
+  let h = '<div class="bls-sres">🔍 <b>' + blsrEsc(blsrQuery.trim()) + "</b> 검색 결과 " + (iss.length + oth.length) + "건</div>";
+  if (!iss.length && !oth.length) return h + '<div class="bls-empty">지금 열려 있는 우리 팀 SR에는 없어요.<br><span class="bls-sub">이미 Resolve됐거나, 다른 팀 담당이거나, 메일에만 있고 SR에 아직 안 붙었을 수 있어요.</span></div>';
+  if (iss.length) {
+    h += '<div class="bls-vsl">' + iss.map((r) => {
+      const k = blsrSimpleBucket(r);
+      return '<div class="bls-stag">' + tabName[k] + (blsrDone[r.sr] ? " · 완료 체크함" : "") + "</div>" + blsrSimpleRow(r, k);
+    }).join("") + "</div>";
+  }
+  if (oth.length) h += '<div class="bls-sres" style="margin-top:8px;">📨 일반 문의 SR</div>' + blsrGeneralList(oth);
+  return h;
+}
+function blsrZrmLink(r) {
+  return r.iid ? '<a class="bls-zrm" href="' + BLSR_ZRM_URL + encodeURIComponent(r.iid) + '" target="zimZrmSr" title="ZRM에서 이 SR 열기 (항상 같은 ZRM 탭 하나에서 열려요)">ZRM↗</a>' : "";
+}
 function blsrGeneralCard(others) {
   const sorted = others.slice().sort((a, c) => (blsrGDue(a) == null ? 1e18 : blsrGDue(a)) - (blsrGDue(c) == null ? 1e18 : blsrGDue(c)));
   const overN = sorted.filter((r) => blsrDueLeft(blsrGDue(r)).lv === 3).length;
@@ -1027,7 +1065,7 @@ function blsrGeneralList(others) {
     const d = blsrDueLeft(blsrGDue(r));
     return '<div class="bls-row bls-grow">'
       + '<span class="bls-dueleft lv' + d.lv + '">' + blsrEsc(d.txt) + "</span>"
-      + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (blsrNewSet.has(r.sr) ? " <em>NEW</em>" : "") + "</span>"
+      + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (blsrNewSet.has(r.sr) ? " <em>NEW</em>" : "") + " " + blsrZrmLink(r) + "</span>"
       + '<span class="bls-own">' + blsrEsc((r.owner || "-").split(" ")[0]) + "</span>"
       + '<span class="bls-gtitle" title="' + blsrEsc(r.title) + '">' + blsrEsc(r.title || "(제목 없음)") + "</span>"
       + '<span class="bls-due">' + blsrEsc(blsrFmtWall(blsrGDue(r))) + "</span>"
@@ -1067,7 +1105,9 @@ function blsrSimpleHtml(issue, others, payCache) {
 
   const when = blsrUpdatedAt ? new Date(blsrUpdatedAt).toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" }) : "";
   const owners = Array.from(new Set(blsrItems.map((r) => r.owner).filter(Boolean))).sort();
-  let h = '<div class="bls-top"><span class="bls-when">' + (blsrSource === "excel" ? "엑셀 " : "갱신 ") + blsrEsc(when) + "</span>"
+  let h = '<div class="bls-search"><input type="search" id="blsrQ" data-blsr="q" placeholder="🔍 BL 번호(뒷자리만도 돼요) · SR 번호 · 고객 · 모선 검색" value="' + blsrEsc(blsrQuery) + '" autocomplete="off">'
+    + (blsrQuery ? '<button type="button" class="bls-link" data-blsr="qClear">지우기</button>' : "") + "</div>";
+  h += '<div class="bls-top"><span class="bls-when">' + (blsrSource === "excel" ? "엑셀 " : "갱신 ") + blsrEsc(when) + "</span>"
     + '<select class="bls-owner" data-blsr="owner" title="담당자"><option value="">담당 전체</option>'
     + owners.map((o) => '<option value="' + blsrEsc(o) + '"' + (o === blsrOwnerFilter ? " selected" : "") + ">" + blsrEsc(o.split(" ")[0]) + "</option>").join("")
     + "</select>"
@@ -1077,6 +1117,7 @@ function blsrSimpleHtml(issue, others, payCache) {
   if (!payCache) h += '<div class="blsr-warn">입금현황이 아직 없어요. <button type="button" class="bls-link" data-blsr="refreshPay">💰 입금현황 불러오기</button></div>';
   if (blsrNewSet.size) h += '<div class="bls-newbar">🆕 새 SR ' + blsrNewSet.size + '건이 들어왔어요 (목록에 NEW 표시) <button type="button" class="bls-link" data-blsr="ackNew">확인</button></div>';
 
+  if (blsrQuery.trim()) return h + blsrSearchHtml(issue, others);
   const card = (k, icon, label) => '<button type="button" class="bls-card k-' + k + (blsrTab === k ? " on" : "") + '" data-blsr="tab" data-v="' + k + '">'
     + '<span class="bls-num">' + b[k].length + '</span><span class="bls-lab">' + icon + " " + label + "</span></button>";
   h += '<div class="bls-cards">' + card("ready", "✅", "지금 발행 가능") + card("wait", "⏳", "입금 확인 필요") + card("mail", "⚠️", "메일 확인 필요") + card("resolve", "📮", "회신 완료 · Resolve 필요") + blsrGeneralCard(others) + "</div>";
@@ -1130,7 +1171,9 @@ const BLSR_REPLIED_COL = "blsrReplied";
 const BLSR_SIG_KEY = "blsr_reply_sig_v1";
 let blsrReplied = {};          // SR번호 → { kind, by, at }
 let blsrReply = null;
-let blsrSentView = {};         // Resolve 필요 탭에서 "보낸 내용" 펼친 SR          // 열려 있으면 { kind, sig, status: {sr: {st, msg}}, sending }   // 한눈에 보기에서 체크한 SR (고르기만, 완료는 위의 "완료 처리" 버튼으로)   // sr → { loading, text, err }
+let blsrSentView = {};
+let blsrQuery = "";            // 🔍 BL·SR·고객·모선 검색어
+const BLSR_ZRM_URL = "https://zim-crm.crm4.dynamics.com/main.aspx?pagetype=entityrecord&etn=incident&id=";         // Resolve 필요 탭에서 "보낸 내용" 펼친 SR          // 열려 있으면 { kind, sig, status: {sr: {st, msg}}, sending }   // 한눈에 보기에서 체크한 SR (고르기만, 완료는 위의 "완료 처리" 버튼으로)   // sr → { loading, text, err }
 async function blsrOpenMail(sr) {
   if (blsrMailView[sr]) { delete blsrMailView[sr]; renderBlSrBody(); return; }
   const it = blsrItems.find((i) => i.sr === sr);
@@ -1203,7 +1246,7 @@ function blsrSimpleRow(r, tab) {
     + (done
       ? '<button type="button" class="bls-undo" data-blsr="undoDone" data-sr="' + blsrEsc(r.sr) + '" title="완료 취소">↩</button>'
       : '<input type="checkbox" class="blsr-check" data-blsr="sel" data-sr="' + blsrEsc(r.sr) + '"' + (blsrSel.has(r.sr) ? " checked" : "") + ' title="고르기">')
-    + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (isNew ? ' <em>NEW</em>' : "") + (r.bodyIssueOnly ? ' <small title="제목엔 없고 메일 본문에서 발행 요청을 찾았어요">📄</small>' : "") + "</span>"
+    + '<span class="bls-sr">' + blsrEsc(r.sr.replace(/^SR-/, "")) + (isNew ? ' <em>NEW</em>' : "") + (r.bodyIssueOnly ? ' <small title="제목엔 없고 메일 본문에서 발행 요청을 찾았어요">📄</small>' : "") + " " + blsrZrmLink(r) + "</span>"
     + '<span class="bls-own">' + blsrEsc((r.owner || "-").split(" ")[0]) + "</span>"
     + (types.length ? '<span class="bls-type">' + blsrEsc(types.join("/")) + "</span>" : '<span class="bls-type"></span>')
     + '<span class="bls-what">' + what + "</span>"
